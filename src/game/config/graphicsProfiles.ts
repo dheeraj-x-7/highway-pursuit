@@ -1,0 +1,143 @@
+import type { GraphicsProfile, GraphicsProfileSetting } from '../../shared/types';
+
+export interface GraphicsProfileConfig {
+  name: GraphicsProfile;
+  maxDpr: number;
+  minResolutionScale: number;
+  shadows: boolean;
+  shadowMapSize: number;
+  shadowFrustum: number;
+  shadowSoft: boolean;
+  fogNear: number;
+  fogFar: number;
+  maxTraffic: number;
+  maxPolice: number;
+  particlePool: number;
+  sceneryDensity: number;
+  farTrees: boolean;
+  anisotropy: number;
+  skySegments: number;
+  sunBillboard: boolean;
+  fullSpeedLines: boolean;
+}
+
+/** Graphics values from PERFORMANCE_PLAN.md §3. Gameplay values live in balance.ts. */
+export const GRAPHICS_PROFILES: Record<GraphicsProfile, GraphicsProfileConfig> = {
+  low: {
+    name: 'low',
+    maxDpr: 1.0,
+    minResolutionScale: 0.5,
+    shadows: false,
+    shadowMapSize: 0,
+    shadowFrustum: 0,
+    shadowSoft: false,
+    fogNear: 150,
+    fogFar: 320,
+    maxTraffic: 6,
+    maxPolice: 2,
+    particlePool: 60,
+    sceneryDensity: 0.5,
+    farTrees: false,
+    anisotropy: 1,
+    skySegments: 12,
+    sunBillboard: false,
+    fullSpeedLines: false,
+  },
+  medium: {
+    name: 'medium',
+    maxDpr: 1.5,
+    minResolutionScale: 0.6,
+    shadows: true,
+    shadowMapSize: 1024,
+    shadowFrustum: 60,
+    shadowSoft: false,
+    fogNear: 200,
+    fogFar: 450,
+    maxTraffic: 8,
+    maxPolice: 3,
+    particlePool: 150,
+    sceneryDensity: 1,
+    farTrees: true,
+    anisotropy: 4,
+    skySegments: 20,
+    sunBillboard: true,
+    fullSpeedLines: true,
+  },
+  high: {
+    name: 'high',
+    maxDpr: 2.0,
+    minResolutionScale: 0.7,
+    shadows: true,
+    shadowMapSize: 2048,
+    shadowFrustum: 80,
+    shadowSoft: true,
+    fogNear: 220,
+    fogFar: 480,
+    maxTraffic: 10,
+    maxPolice: 3,
+    particlePool: 300,
+    sceneryDensity: 1.0,
+    farTrees: true,
+    anisotropy: 8,
+    skySegments: 28,
+    sunBillboard: true,
+    fullSpeedLines: true,
+  },
+};
+
+export const ADAPTIVE = {
+  desktopUpperFrameMs: 19,
+  desktopLowerFrameMs: 14,
+  mobileUpperFrameMs: 36,
+  mobileLowerFrameMs: 20,
+  downgradePerSecond: 0.1,
+  upgradePerSecond: 0.05,
+  recoverDelaySeconds: 5,
+  downgradeCooldownSeconds: 20,
+  heavyDowngradeWindowSeconds: 10,
+  heavyDowngradePauseSeconds: 20,
+} as const;
+
+export const CAMERA = {
+  baseFov: 60,
+  maxFovAtSpeed: 72,
+  nitroMaxFov: 80,
+  fovSpeedStartKmh: 100,
+  fovSpeedEndKmh: 240,
+  fovAttackSeconds: 0.15,
+  fovReleaseSeconds: 0.4,
+  positionBack: 6.5,
+  positionHeight: 2.4,
+  positionLateralFollow: 0.35,
+  lookAhead: 12,
+  lookHeight: 1.0,
+  lookLateralFollow: 0.5,
+  followTimeConstant: 0.12,
+  shakeDuration: 0.25,
+  shakeAmount: 0.35,
+  gameOverPullBack: 2.0,
+  gameOverHeight: 0.5,
+  menuPosition: { x: 4.4, y: 1.65, z: 8.2 },
+  menuLookAt: { x: 0, y: 0.9, z: -6 },
+} as const;
+
+export function resolveGraphicsProfile(
+  setting: GraphicsProfileSetting,
+  isTouchDevice: boolean,
+): GraphicsProfile {
+  if (setting !== 'auto') return setting;
+  return isTouchDevice ? 'low' : 'medium';
+}
+
+/** Auto quality steps: each step lowers the effective profile one rung. */
+export function autoQualityLadder(profile: GraphicsProfile): GraphicsProfile[] {
+  if (profile === 'high') return ['high', 'medium', 'low'];
+  if (profile === 'medium') return ['medium', 'low'];
+  return ['low'];
+}
+
+export function nextLowerProfile(profile: GraphicsProfile): GraphicsProfile | null {
+  if (profile === 'high') return 'medium';
+  if (profile === 'medium') return 'low';
+  return null;
+}

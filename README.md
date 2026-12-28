@@ -8,40 +8,78 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**Phase 0 — Planning and architecture: complete. Awaiting approval before Phase 1.**
+**Phase 1 — Environment setup and project foundation: complete. Phase 2 is in progress.**
 
-This repository currently contains **documentation only**. There is no source code, no
-`package.json`, no dependencies and no build yet. Phase 1 ("Environment setup and project
-foundation") starts only after the plans are approved.
+The project is in active development. The playable V1 is built phase by phase according to
+`docs/DEVELOPMENT_ROADMAP.md`. Latest status is recorded at the end of this file.
+
+## Setup
+
+Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.
+
+```bash
+npm install
+npm run dev       # dev server at http://localhost:5173
+npm run build     # type-check + production build to dist/
+npm run preview   # serve dist/ locally
+npm run lint      # ESLint
+npm test          # Vitest unit tests
+npm run format    # Prettier
+```
 
 ## Planned technology
 
 | Area | Choice |
 | --- | --- |
-| UI | React + TypeScript + Vite |
-| 3D | Three.js with WebGL 2 (plain Three.js, separate from React) |
-| Styling | Tailwind CSS |
-| Audio | Web Audio API |
+| UI | React 19 + TypeScript 6 + Vite 8 |
+| 3D | Three.js 0.188 with WebGL 2 (plain Three.js, separate from React) |
+| Styling | Tailwind CSS 4 with CSS-variable palette tokens |
+| Audio | Web Audio API (no audio library) |
 | Save data | Browser `localStorage` |
 | Vehicle motion | Custom arcade model, no physics library |
-| Version control | Git + GitHub |
+| Tests | Vitest |
 
-V1 has no backend, no accounts and no multiplayer.
+Runtime dependencies are only `react`, `react-dom` and `three`. V1 has no backend, no
+accounts and no multiplayer.
 
 ## V1 scope in one view
 
 - One mode: **Endless Pursuit**.
-- One player car, one sunset highway, neutral traffic (sedan, van, truck), one police
-  interceptor type with 1–3 active units.
+- One player car, one sunset highway, neutral traffic (sedan, van, truck), police
+  interceptors (1–3 active units, 2 on Low).
 - Arcade driving: accelerate, brake, steer, nitro.
 - Collisions and damage; the run ends at zero damage.
 - Distance, score, combo multiplier and Pursuit Points.
 - Main menu, Garage, Settings, How to Play, HUD, Pause, Game Over.
 - Local save data (settings, personal bests, Pursuit Points).
-- Keyboard controls on desktop and touch controls on mobile. Responsive interface.
+- Keyboard controls on desktop and touch controls on mobile.
 
 Out of scope for V1: multiplayer, online accounts, backend, open world, complex physics,
 ads, extra cars, upgrades and extra modes. See `docs/GAME_DESIGN.md` §2 and §14.
+
+## Project layout
+
+```text
+public/
+  fonts/            Self-hosted WOFF2 fonts (Chakra Petch, Inter) + OFL licenses
+  assets/           Models, audio and credits (Phase 6+)
+src/
+  app/              React UI: screens, components, store, theme
+  game/             Three.js engine: core, config, render, world, vehicles, systems, save, assets
+  shared/           Types shared by UI and engine (snapshot, save, bridge)
+docs/               Design, architecture, visual, performance and roadmap documents
+```
+
+## Controls
+
+| Action | Desktop | Mobile |
+| --- | --- | --- |
+| Accelerate | `W` / `ArrowUp` | Automatic |
+| Brake | `S` / `ArrowDown` | Brake button |
+| Steer | `A` / `D` / `ArrowLeft` / `ArrowRight` | Left / Right buttons |
+| Nitro | `Shift` / `Space` | Nitro button |
+| Pause / resume | `Escape` / `P` | Pause button |
+| Confirm in menus | `Enter` | Tap |
 
 ## Documentation
 
@@ -53,85 +91,57 @@ ads, extra cars, upgrades and extra modes. See `docs/GAME_DESIGN.md` §2 and §1
 | [docs/PERFORMANCE_PLAN.md](docs/PERFORMANCE_PLAN.md) | Hardware targets, frame/scene/memory budgets, Low/Medium/High profiles, adaptive resolution, measurement method, phase gates |
 | [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases 0–9 with deliverables and measurable acceptance criteria, risk register |
 | [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) | 16 accepted architecture decision records (ADR-001 to ADR-016) |
-| [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, one phase at a time, dependency policy, testing and honest reporting |
+| [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 
-## Key architectural decisions (summary)
+## Architecture summary
 
 1. **Separate React UI and Three.js engine**, linked only by a typed bridge. React never
    imports Three.js; the engine never imports React.
 2. **Custom arcade vehicle physics.** No physics library.
 3. **Fixed 60 Hz simulation** with render interpolation. HUD updates at 15 Hz.
-4. **Player-anchored scrolling world.** The player car stays near the world origin; the
-   highway scrolls past. No coordinate precision problems.
+4. **Player-anchored scrolling world.** The player car stays near the world origin; track
+   position `s` is the true position and the highway scrolls past.
 5. **Pooled highway segments** (6 × 100 m) and pooled vehicles (12 traffic, 3 police).
-   Nothing is created or destroyed during a run.
-6. **2D collision in the road plane** with manual arcade resolution rules. No physics engine.
+6. **2D collision in the road plane** with manual arcade resolution rules.
 7. **Low-cost rendering for integrated graphics.** No post-processing, one shadow light on
    Medium/High, pooled particles, DOM speed-line overlay.
-8. **Three graphics profiles plus adaptive resolution.** Low / Medium / High, with automatic
-   resolution scaling to protect frame rate.
-9. **Web Audio API directly.** Synthesized engine, siren, nitro and effects; no audio library.
-10. **Versioned `localStorage` save.** No backend. Static build deployable to any static host.
+8. **Three graphics profiles plus adaptive resolution.** Low / Medium / High and Auto.
+9. **Web Audio API directly.** Synthesized engine, siren, nitro and effects.
+10. **Versioned `localStorage` save.** Static build deployable to any static host.
 
 ## Development machine and performance baseline
 
 - Windows 11, AMD Ryzen 7 7730U, 16 GB RAM, integrated AMD Radeon Graphics.
 - Initial budgets: desktop 45–60 FPS, mobile 30–60 FPS; 6–10 traffic vehicles; 1–3 police
-  vehicles; ≤ 12 MB total assets; ≤ 64 MB GPU texture memory.
-- Budgets are initial targets and must be measured and adjusted. See
-  `docs/PERFORMANCE_PLAN.md`.
-
-## Planned project layout (created in Phase 1 onward)
-
-```text
-docs/                 Design and architecture documents
-public/
-  assets/models/      Optimized GLB files (Phase 6)
-  assets/audio/       Audio files (Phase 6–7)
-  fonts/              Self-hosted WOFF2 fonts (Phase 1)
-src/
-  app/                React UI: screens, components, store, theme (Phase 1, 7)
-  game/               Three.js engine: core, config, render, world, vehicles, systems, save, assets
-  shared/             Types shared by UI and engine (snapshot, save, bridge)
-AGENTS.md             Rules for coding agents
-README.md             This file
-```
-
-Planned scripts (available from Phase 1): `npm run dev`, `npm run build`, `npm run preview`,
-`npm run lint`, `npm test`, `npm run format`.
+  vehicles; ≤ 12 MB total assets; ≤ 64 MB GPU texture memory. Budgets are measured and
+  adjusted with recorded evidence in `docs/PERFORMANCE_PLAN.md`.
 
 ## Roadmap at a glance
 
 | Phase | Name | Status |
 | --- | --- | --- |
-| 0 | Planning and architecture | Complete — awaiting approval |
-| 1 | Environment setup and project foundation | Not started |
-| 2 | Three.js rendering foundation | Not started |
+| 0 | Planning and architecture | Complete |
+| 1 | Environment setup and project foundation | Complete |
+| 2 | Three.js rendering foundation | In progress |
 | 3 | Player vehicle and controls | Not started |
 | 4 | Highway and traffic | Not started |
 | 5 | Police pursuit AI | Not started |
 | 6 | Visual assets and effects | Not started |
 | 7 | Game systems and interface | Not started |
 | 8 | Mobile and performance optimization | Not started |
-| 9 | Hosting and portal submission preparation | Not started |
+| 9 | Hosting and portal preparation | Not started |
 
-Details and acceptance criteria are in `docs/DEVELOPMENT_ROADMAP.md`.
+## Open questions
 
-## Open questions before or during development
-
-1. Source of the final 3D models and textures: original models or licensed assets?
-2. Source of the music: synthesized in the browser or royalty-free tracks?
-3. Confirm the Low profile cap of 2 active police cars (Medium and High allow 3).
-4. Confirm the title "Highway Pursuit" and the text logo direction before Phase 9.
-5. Which hosting and portal(s) to target in Phase 9.
-
-## Contributing and AI agents
-
-Coding agents and contributors must follow `AGENTS.md` and the documents in `docs/`. Work
-one phase at a time, report changed files and real test results, and never claim a test
-passed if it was not run.
+1. Source of the final 3D models and textures. V1 uses original procedural low-poly
+   geometry built in code, so no third-party model licenses are required.
+2. Source of the music. V1 synthesizes menu and gameplay music in the browser.
+3. Low profile caps active police at 2; Medium and High allow 3.
+4. Title "Highway Pursuit" and text logo direction.
+5. Hosting and portal targets for Phase 9.
 
 ## License
 
-Not yet chosen. Decide before the first public release (Phase 9). All third-party assets and
-fonts must record their license in `public/assets/CREDITS.md`.
+Not yet chosen. Decide before the first public release. Fonts are self-hosted under the
+SIL Open Font License; see `public/fonts/OFL-*.txt`. See `public/assets/CREDITS.md` for
+asset sources.

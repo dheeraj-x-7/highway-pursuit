@@ -1,0 +1,51 @@
+/** Environment and vehicle colors from docs/VISUAL_DESIGN.md §3. */
+export const VISUAL = {
+  skyZenith: '#22315C',
+  skyMidA: '#6A4C93',
+  skyMidB: '#C75B7A',
+  skyHorizon: '#FF9E6D',
+  sunGlow: '#FFD3A5',
+  sunDisc: '#FFF1D6',
+  fog: '#E89B7A',
+  hemiSky: '#8FA6D8',
+  hemiGround: '#6B5A4A',
+  sunLight: '#FFD8B0',
+  asphalt: '#2A2C30',
+  asphaltWorn: '#35373C',
+  lanePaint: '#F2E9D8',
+  concreteBarrier: '#8D8F94',
+  guardrailMetal: '#B8BCC2',
+  distantHills: '#5B5F8A',
+  dryGrass: '#6B6A45',
+  treeFoliage: '#4A5D3A',
+  streetlight: '#FFC97A',
+  playerBlue: '#1565D8',
+  playerDeepBlue: '#0B3B8C',
+  interceptorBlack: '#0E0F12',
+  interceptorWhite: '#F2F4F7',
+  sirenRed: '#E63946',
+  sirenBlue: '#2F80ED',
+  glass: '#101820',
+  tire: '#141517',
+  rim: '#B8BCC2',
+  headlight: '#FFF4D6',
+  tailLight: '#FF2A1E',
+  smoke: '#8F8B86',
+  spark: '#FFB347',
+  flameBlue: '#4CC9FF',
+  flameOrange: '#FF9A2E',
+} as const;
+
+/** Neutral traffic paint colors. Bright yellow/green are reserved for signals. */
+export const TRAFFIC_COLORS = [
+  '#D9DCE0',
+  '#A8ADB5',
+  '#6E747D',
+  '#3E434B',
+  '#C9B79C',
+  '#7A2E35',
+  '#2B3F63',
+  '#1B1D21',
+] as const;
+
+export const SUN_DIRECTION = [-0.24, 0.105, -0.965] as const;

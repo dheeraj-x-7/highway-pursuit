@@ -1,0 +1,455 @@
+import * as THREE from 'three';
+import { createDefaultSave, type SaveDataV1 } from '../shared/saveTypes';
+import type {
+  GameBridge,
+  GameSnapshot,
+  GraphicsProfile,
+  GraphicsProfileSetting,
+  PerfSnapshot,
+  TouchInputController,
+  Volumes,
+} from '../shared/types';
+import { SIM } from './config/balance';
+import {
+  GRAPHICS_PROFILES,
+  nextLowerProfile,
+  resolveGraphicsProfile,
+} from './config/graphicsProfiles';
+import { VISUAL } from './config/visuals';
+import { EventBus } from './core/EventBus';
+import { GameLoop } from './core/GameLoop';
+import { clamp } from './core/math';
+import { AdaptiveResolution } from './render/AdaptiveResolution';
+import { CameraRig, type CameraState } from './render/CameraRig';
+import { Lighting } from './render/Lighting';
+import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
+import { Renderer } from './render/Renderer';
+import { SkyDome } from './render/SkyDome';
+import { HighwayManager } from './world/HighwayManager';
+
+export function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+}
+
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Facade for the Three.js engine. Owns the scene, loop, subsystems and the immutable
+ * snapshot that the React UI reads through the bridge.
+ */
+export class GameEngine implements GameBridge {
+  readonly eventBus = new EventBus();
+
+  private readonly scene: THREE.Scene;
+  private readonly renderer: Renderer;
+  private readonly rig: CameraRig;
+  private readonly sky: SkyDome;
+  private readonly lighting: Lighting;
+  private readonly highway: HighwayManager;
+  private readonly adaptive: AdaptiveResolution;
+  private readonly perfMonitor = new PerfMonitor();
+  private readonly loop: GameLoop;
+  private readonly listeners = new Set<() => void>();
+  private readonly isTouchDevice: boolean;
+  private readonly debugPerf: boolean;
+  private readonly reducedMotionQuery: MediaQueryList;
+
+  private snapshot: GameSnapshot;
+  private profileSetting: GraphicsProfileSetting = 'auto';
+  private effectiveProfile: GraphicsProfile;
+  private loadingElapsed = 0;
+  private nextLoadingPublish = 0.1;
+  private menuAnchor = 0;
+  private simElapsed = 0;
+  private lastAutoStepElapsed = -10;
+  private autoQualityStep = 0;
+  private disposed = false;
+  private readonly touchController: TouchInputController;
+
+  constructor(container: HTMLElement) {
+    this.isTouchDevice = detectTouchDevice();
+    this.debugPerf =
+      new URLSearchParams(window.location.search).get('debug') === 'perf';
+    this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    this.snapshot = {
+      phase: 'boot',
+      loading: { progress: 0, label: 'Starting engine...' },
+      hud: null,
+      runSummary: null,
+      save: createDefaultSave(),
+      perf: null,
+      contextLost: false,
+      fatalError: null,
+      notice: null,
+    };
+
+    this.scene = new THREE.Scene();
+    this.scene.name = 'world';
+
+    this.effectiveProfile = resolveGraphicsProfile(this.profileSetting, this.isTouchDevice);
+    const config = GRAPHICS_PROFILES[this.effectiveProfile];
+    this.scene.fog = new THREE.Fog(VISUAL.fog, config.fogNear, config.fogFar);
+
+    this.renderer = new Renderer(container, config, {
+      onContextLost: this.handleContextLost,
+      onContextRestored: this.handleContextRestored,
+      onResize: this.handleResize,
+    });
+    this.renderer.webgl.setClearColor(VISUAL.fog, 1);
+
+    this.rig = new CameraRig(this.renderer.containerWidth / this.renderer.containerHeight);
+    this.sky = new SkyDome(config);
+    this.scene.add(this.sky.mesh);
+    this.lighting = new Lighting(this.scene, config);
+    this.highway = new HighwayManager(config);
+    this.scene.add(this.highway.group);
+    this.highway.reset(0);
+
+    this.adaptive = new AdaptiveResolution(config, this.isTouchDevice);
+    this.touchController = this.createTouchController();
+    this.loop = new GameLoop({
+      fixedUpdate: (dt) => this.fixedUpdate(dt),
+      renderFrame: (alpha, frameDeltaMs) => this.renderFrame(alpha, frameDeltaMs),
+    });
+
+    document.addEventListener('visibilitychange', this.handleVisibility);
+
+    this.publish({
+      phase: 'loading',
+      loading: { progress: 0.08, label: 'Building highway...' },
+    });
+    this.loop.start();
+  }
+
+  getSnapshot = (): GameSnapshot => this.snapshot;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Bridge commands
+  // ---------------------------------------------------------------------------
+
+  startRun(): void {
+    this.rejectCommand('startRun');
+  }
+
+  pause(): void {
+    this.rejectCommand('pause');
+  }
+
+  resume(): void {
+    this.rejectCommand('resume');
+  }
+
+  restartRun(): void {
+    this.rejectCommand('restartRun');
+  }
+
+  returnToMenu(): void {
+    this.rejectCommand('returnToMenu');
+  }
+
+  setGraphicsProfile(setting: GraphicsProfileSetting): void {
+    this.profileSetting = setting;
+    this.autoQualityStep = 0;
+    this.lastAutoStepElapsed = -10;
+    this.applyEffectiveProfile(resolveGraphicsProfile(setting, this.isTouchDevice));
+    const save: SaveDataV1 = {
+      ...this.snapshot.save,
+      settings: { ...this.snapshot.save.settings, graphicsProfile: setting },
+    };
+    this.publish({ save, notice: null });
+  }
+
+  setVolumes(volumes: Partial<Volumes>): void {
+    const current = this.snapshot.save.settings.volumes;
+    const merged: Volumes = {
+      master: clamp(volumes.master ?? current.master, 0, 1),
+      music: clamp(volumes.music ?? current.music, 0, 1),
+      sfx: clamp(volumes.sfx ?? current.sfx, 0, 1),
+    };
+    this.publish({
+      save: {
+        ...this.snapshot.save,
+        settings: { ...this.snapshot.save.settings, volumes: merged },
+      },
+    });
+  }
+
+  setReducedFlash(enabled: boolean): void {
+    this.publish({
+      save: {
+        ...this.snapshot.save,
+        settings: { ...this.snapshot.save.settings, reducedFlash: enabled },
+      },
+    });
+  }
+
+  resetSaveData(): void {
+    this.profileSetting = 'auto';
+    this.autoQualityStep = 0;
+    this.lastAutoStepElapsed = -10;
+    this.applyEffectiveProfile(resolveGraphicsProfile('auto', this.isTouchDevice));
+    this.publish({ save: createDefaultSave(), notice: null });
+  }
+
+  markHowToPlaySeen(): void {
+    if (this.snapshot.save.flags.howToPlaySeen) return;
+    this.publish({
+      save: {
+        ...this.snapshot.save,
+        flags: { ...this.snapshot.save.flags, howToPlaySeen: true },
+      },
+    });
+  }
+
+  setOrientationPaused(_paused: boolean): void {
+    // Wired to touch controls in Phase 8.
+  }
+
+  unlockAudio(): void {
+    // Audio starts in Phase 7.
+  }
+
+  uiClick(): void {
+    // UI sounds start in Phase 7.
+  }
+
+  getTouchController(): TouchInputController {
+    return this.touchController;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    document.removeEventListener('visibilitychange', this.handleVisibility);
+    this.loop.stop();
+
+    if (import.meta.env.DEV) {
+      const win = window as Window & { __game?: GameEngine };
+      if (win.__game === this) delete win.__game;
+    }
+
+    this.touchController.clearAll();
+    this.highway.dispose();
+    this.sky.dispose();
+    this.lighting.dispose();
+    this.scene.clear();
+    this.renderer.dispose();
+    this.listeners.clear();
+    this.eventBus.clear();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Loop
+  // ---------------------------------------------------------------------------
+
+  private fixedUpdate(dt: number): void {
+    const start = performance.now();
+    if (this.snapshot.phase === 'menu') {
+      // Idle menu: slowly scroll the highway to verify segment recycling.
+      this.menuAnchor += 40 * dt;
+      this.highway.update(this.menuAnchor);
+      this.simElapsed += dt;
+    }
+    this.perfMonitor.recordSim(performance.now() - start);
+  }
+
+  private renderFrame(_alpha: number, frameDeltaMs: number): void {
+    if (this.disposed) return;
+    const dtSec = clamp(frameDeltaMs / 1000, 0, SIM.MAX_FRAME_DELTA);
+
+    if (this.snapshot.phase === 'loading') this.updateLoading(dtSec);
+    const phase = this.snapshot.phase;
+
+    const cameraState: CameraState = {
+      mode: phase === 'loading' || phase === 'menu' ? 'menu' : 'chase',
+      playerX: 0,
+      speed: 0,
+      nitroActive: false,
+      gameOverBlend: 0,
+      reducedMotion: this.reducedMotionQuery.matches,
+    };
+    this.rig.update(dtSec, cameraState);
+    this.sky.update(this.rig.camera.position);
+    this.lighting.update(0);
+
+    this.renderer.render(this.scene, this.rig.camera);
+
+    const adaptiveResult = this.adaptive.sample(frameDeltaMs, dtSec, phase === 'playing');
+    if (adaptiveResult.scaleChanged) {
+      this.renderer.setResolutionScale(this.adaptive.currentScale);
+    }
+    if (adaptiveResult.qualityStepDown) this.handleAutoQualityStepDown();
+
+    const sample = this.perfMonitor.recordFrame(frameDeltaMs);
+    if (sample && this.debugPerf) {
+      this.publish({ perf: this.buildPerfSnapshot(sample) });
+    }
+  }
+
+  private updateLoading(dt: number): void {
+    const total = 0.75;
+    this.loadingElapsed += dt;
+    if (this.loadingElapsed >= total) {
+      this.renderer.webgl.compile(this.scene, this.rig.camera);
+      this.rig.snapToMenu();
+      this.menuAnchor = 0;
+      this.highway.reset(0);
+      this.publish({ phase: 'menu', loading: { progress: 1, label: 'Ready' } });
+      return;
+    }
+    if (this.loadingElapsed >= this.nextLoadingPublish) {
+      const t = this.loadingElapsed / total;
+      const label =
+        t < 0.3
+          ? 'Building highway...'
+          : t < 0.65
+            ? 'Compiling shaders...'
+            : 'Painting the sunset...';
+      this.nextLoadingPublish = this.loadingElapsed + 0.1;
+      this.publish({
+        loading: { progress: round(0.08 + t * 0.87, 2), label },
+      });
+    }
+  }
+
+  private buildPerfSnapshot(sample: PerfSample): PerfSnapshot {
+    const info = this.renderer.webgl.info;
+    const memory = (
+      performance as Performance & { memory?: { usedJSHeapSize?: number } }
+    ).memory;
+    const heapMb =
+      memory?.usedJSHeapSize !== undefined ? round(memory.usedJSHeapSize / 1048576, 1) : null;
+    return {
+      fps: round(sample.fps, 1),
+      frameTimeMs: round(sample.frameTimeMs, 2),
+      simTimeMs: round(sample.simTimeMs, 2),
+      renderScale: round(this.renderer.renderScale, 2),
+      pixelRatio: round(this.renderer.pixelRatio, 2),
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      activeTraffic: 0,
+      activePolice: 0,
+      activeParticles: 0,
+      qualityStep: this.autoQualityStep,
+      profile: this.effectiveProfile,
+      heapMb,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Graphics profiles and adaptive resolution
+  // ---------------------------------------------------------------------------
+
+  private applyEffectiveProfile(name: GraphicsProfile): void {
+    const config = GRAPHICS_PROFILES[name];
+    this.effectiveProfile = name;
+    this.scene.fog = new THREE.Fog(VISUAL.fog, config.fogNear, config.fogFar);
+    this.renderer.applyProfile(config);
+    this.sky.applyProfile(config);
+    this.lighting.applyProfile(config);
+    this.highway.applyProfile(config);
+    this.adaptive.reset(config);
+
+    // Shadow type / enable changes require materials to recompile.
+    this.scene.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const material = mesh.material;
+      if (Array.isArray(material)) {
+        for (const m of material) m.needsUpdate = true;
+      } else if (material) {
+        material.needsUpdate = true;
+      }
+    });
+  }
+
+  private handleAutoQualityStepDown(): void {
+    if (this.profileSetting !== 'auto') return;
+    if (this.simElapsed - this.lastAutoStepElapsed < 2) return;
+    const lower = nextLowerProfile(this.effectiveProfile);
+    if (lower) {
+      this.lastAutoStepElapsed = this.simElapsed;
+      this.autoQualityStep++;
+      this.applyEffectiveProfile(lower);
+      return;
+    }
+    if (this.snapshot.notice === null) {
+      this.publish({
+        notice: 'Frame rate is low. Choose the Low graphics profile in Settings for a smoother run.',
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Event handlers and helpers
+  // ---------------------------------------------------------------------------
+
+  private readonly handleResize = (width: number, height: number): void => {
+    this.rig.setAspect(width / height);
+  };
+
+  private readonly handleVisibility = (): void => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      this.loop.stop();
+      this.perfMonitor.resetWindow();
+    } else {
+      this.loop.start();
+    }
+  };
+
+  private readonly handleContextLost = (): void => {
+    if (this.disposed) return;
+    this.loop.stop();
+    this.publish({ contextLost: true });
+  };
+
+  private readonly handleContextRestored = (): void => {
+    window.location.reload();
+  };
+
+  private publish(patch: Partial<GameSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  private rejectCommand(command: string): void {
+    if (import.meta.env.DEV) {
+      console.warn(
+        `[Highway Pursuit] Command "${command}" is not available in phase "${this.snapshot.phase}".`,
+      );
+    }
+  }
+
+  private createTouchController(): TouchInputController {
+    const noop = (): void => undefined;
+    return {
+      setSteerLeft: noop,
+      setSteerRight: noop,
+      setBrake: noop,
+      setNitro: noop,
+      clearAll: noop,
+    };
+  }
+}
+
+export function createGame(container: HTMLElement): GameEngine {
+  const engine = new GameEngine(container);
+  if (import.meta.env.DEV) {
+    (window as Window & { __game?: GameEngine }).__game = engine;
+  }
+  return engine;
+}

@@ -1,25 +1,87 @@
-export default function App() {
+import { useState } from 'react';
+import type { GameBridge } from '../shared/types';
+import GameCanvas from './components/GameCanvas';
+import PerfOverlay from './components/PerfOverlay';
+import LoadingScreen from './screens/LoadingScreen';
+import { useGameSnapshot } from './store/useGame';
+
+function GameUI({ bridge }: { bridge: GameBridge }) {
+  const snapshot = useGameSnapshot(bridge);
+  const loading = snapshot.phase === 'boot' || snapshot.phase === 'loading';
+
   return (
-    <main className="relative grid min-h-[100dvh] place-items-center overflow-hidden bg-ui-bg px-6 font-body text-ui-text">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-70"
-        style={{
-          background:
-            'radial-gradient(ellipse at 50% 115%, rgba(255,158,109,0.28), transparent 55%), radial-gradient(ellipse at 85% 0%, rgba(34,49,92,0.65), transparent 60%)',
-        }}
-      />
-      <section className="relative flex max-w-3xl flex-col items-center text-center">
-        <p className="mb-3 text-[11px] font-semibold tracking-[0.34em] text-accent uppercase">
-          Endless Pursuit
+    <>
+      {loading && <LoadingScreen progress={snapshot.loading.progress} label={snapshot.loading.label} />}
+
+      {snapshot.phase === 'menu' && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center p-5 sm:justify-start sm:p-8">
+          <div className="rounded border border-ui-border bg-ui-panel/80 px-5 py-4 backdrop-blur-sm">
+            <p className="text-[10px] font-semibold tracking-[0.32em] text-accent uppercase">
+              Endless Pursuit
+            </p>
+            <h1 className="mt-1 font-display text-3xl leading-none font-bold tracking-[0.04em] uppercase sm:text-4xl">
+              <span className="text-ui-text">Highway</span> <span className="text-accent">Pursuit</span>
+            </h1>
+            <p className="mt-2 text-xs text-ui-muted">
+              Rendering foundation ready. Menu interface comes in Phase 7.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {snapshot.contextLost && (
+        <div className="absolute inset-0 z-50 grid place-items-center bg-ui-bg/90 p-6">
+          <div className="hp-cut max-w-md border border-ui-border bg-ui-panel p-6 text-center">
+            <h2 className="font-display text-2xl font-bold tracking-wide text-accent uppercase">
+              Graphics context lost
+            </h2>
+            <p className="mt-2 text-sm text-ui-muted">
+              The browser stopped the 3D renderer. Reload the page to continue.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-5 bg-accent px-6 py-2.5 font-display text-sm font-bold tracking-[0.12em] text-ui-bg uppercase"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      )}
+
+      {snapshot.perf && <PerfOverlay perf={snapshot.perf} />}
+    </>
+  );
+}
+
+function FatalScreen({ message }: { message: string }) {
+  return (
+    <div className="absolute inset-0 z-60 grid place-items-center bg-ui-bg p-6">
+      <div className="hp-cut max-w-lg border border-danger/50 bg-ui-panel p-7 text-center">
+        <p className="text-[11px] font-semibold tracking-[0.3em] text-danger uppercase">
+          Engine unavailable
         </p>
-        <h1 className="font-display text-[clamp(2.6rem,9vw,6rem)] leading-[0.95] font-bold tracking-[0.04em] uppercase">
-          <span className="block text-ui-text">Highway</span>
-          <span className="block text-accent">Pursuit</span>
-        </h1>
-        <div className="mt-5 h-[3px] w-44 -skew-x-[35deg] bg-gradient-to-r from-accent via-accent to-transparent" />
-        <p className="mt-6 text-sm text-ui-muted">Project foundation ready. The 3D highway comes next.</p>
-      </section>
+        <h1 className="mt-2 font-display text-3xl font-bold tracking-wide uppercase">Highway Pursuit</h1>
+        <p className="mt-4 text-sm leading-6 text-ui-muted">{message}</p>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [bridge, setBridge] = useState<GameBridge | null>(null);
+  const [fatal, setFatal] = useState<string | null>(null);
+
+  return (
+    <main className="hp-game-surface relative h-[100dvh] w-full overflow-hidden bg-ui-bg text-ui-text select-none">
+      <GameCanvas onEngine={setBridge} onFatal={setFatal} />
+      {fatal ? (
+        <FatalScreen message={fatal} />
+      ) : bridge ? (
+        <GameUI bridge={bridge} />
+      ) : (
+        <LoadingScreen progress={0.04} label="Starting engine..." />
+      )}
     </main>
   );
 }

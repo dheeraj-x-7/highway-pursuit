@@ -86,6 +86,8 @@ export interface GameSnapshot {
   perf: PerfSnapshot | null;
   contextLost: boolean;
   fatalError: string | null;
+  /** Non-blocking engine notice, for example an Auto quality suggestion. */
+  notice: string | null;
 }
 
 export interface InputState {

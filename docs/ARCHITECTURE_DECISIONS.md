@@ -115,9 +115,12 @@ lateral, so the feeling of speed must come from FOV, particles, camera and roads
 a run. The scene must always cover enough distance ahead at nitro speed.
 
 **Decision.** Six segments of 100 m, indexed by integer `k` covering `[k·100, (k+1)·100)`.
-A segment recycles when its start is more than 100 m behind the player, and is placed at
-`maxIndex + 1`. Scenery variants change by index and seed, using shared geometry and
-materials. Fog end (320–480 m by profile) is shorter than the covered distance (about 500 m).
+Every segment is re-placed from its index and the current anchor each step. A segment
+recycles when its start is more than 110 m behind the player (100 m `RECYCLE_BEHIND` plus a
+10 m late margin), and is placed at `maxIndex + 1`. The margin keeps the chase camera over
+road; the pool then always covers 490–590 m ahead. Scenery variants change by index and
+seed, using shared geometry and materials. Fog end (320–480 m by profile) is shorter than
+the covered distance.
 
 **Alternatives rejected.** Procedural road ribbon generated per frame (complex, allocation);
 single long static road (not endless); more segments (wasted draw calls).

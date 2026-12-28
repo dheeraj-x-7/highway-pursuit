@@ -24,6 +24,8 @@ export const BALANCE = {
     segmentLength: 100,
     segmentPool: 6,
     segmentRecycleBehind: 100,
+    // Extra lag keeps the chase camera (z = +6.5) over road and keeps 490 m of road ahead.
+    segmentRecycleLate: 10,
   },
   player: {
     width: 1.9,

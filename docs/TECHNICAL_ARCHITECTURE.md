@@ -624,9 +624,14 @@ recycle(s_player):
   for each segment in pool:
     segStartZ = -(seg.index * 100 - s_player)            // render-space z of segment start
     segEndZ   = -(seg.index * 100 + 100 - s_player)     // render-space z of segment end (more negative = further ahead)
-    if segStartZ > RECYCLE_BEHIND (100 m):               // whole segment is more than 100 m behind
+    if segStartZ > RECYCLE_BEHIND + RECYCLE_LATE (110 m): // segment start is 110 m behind; far edge is 10 m behind
       seg.index = maxIndex + 1                           // next index beyond the furthest segment
       place(seg)                                         // set position.z, mark world matrix dirty
+
+// Every segment is re-placed on every update (position.z = segStartZ), so the whole road
+// scrolls with the anchor. The 10 m RECYCLE_LATE margin keeps the chase camera (z = +6.5)
+// over road; with 6 segments the pool then always covers 490-590 m ahead, which is beyond
+// the 480 m maximum fog end.
 ```
 
 - `place(seg)` sets `seg.mesh.position.z = -(seg.index * 100 - s_player)` and, for scenery
@@ -636,7 +641,8 @@ recycle(s_player):
   seam. The first segment placed at the start is behind the player, so there is never a gap
   in front.
 - Recycling cost is one position update and a few flag changes. No meshes are created or
-  destroyed.
+  destroyed. Segment positions are refreshed from the integer index and current anchor every
+  step; recycling only changes which index a pooled segment carries.
 
 ### 11.3 Why this is safe
 

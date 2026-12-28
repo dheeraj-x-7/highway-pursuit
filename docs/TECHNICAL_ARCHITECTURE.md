@@ -1,0 +1,1086 @@
+# Highway Pursuit — Technical Architecture
+
+Status: Phase 0 (Planning) — Approved technical baseline for V1
+Last updated: 2026-12-28
+
+This document describes how Highway Pursuit is built: the layers, the modules, the game loop,
+the data flow and how modules talk to each other. It agrees with `GAME_DESIGN.md` (rules and
+numbers), `PERFORMANCE_PLAN.md` (budgets) and `ARCHITECTURE_DECISIONS.md` (why these choices
+were made). Code sketches in this document are design notes, not implemented source files.
+
+---
+
+## 1. Architecture Principles
+
+1. **Two separate worlds: React UI and the Three.js game engine.** React handles menus, HUD
+   and overlays. Plain TypeScript + Three.js handle simulation and rendering. They talk only
+   through one typed bridge. React never imports `three`. The engine never imports React.
+2. **One direction of data.** The UI sends commands to the engine. The engine sends state
+   snapshots and events to the UI. The UI never changes game state directly.
+3. **The game loop is independent of React.** React renders the HUD at a low rate (15 Hz).
+   The game loop renders 3D at 45–60+ FPS. React re-renders never block the 3D frame.
+4. **No physics library.** Arcade vehicle motion lives in one small, testable module.
+5. **Pool everything that repeats.** Highway segments, traffic cars, police cars, particles
+   and audio one-shots are created once and reused. No allocation in the frame loop.
+6. **Data-driven tuning.** Gameplay numbers live in `balance.ts`. Graphics numbers live in
+   `graphicsProfiles.ts`. Modules read them; they do not hard-code them.
+7. **Plain modules with clear jobs.** No dependency injection framework, no heavy state library.
+   A solo beginner developer with AI help must be able to read any module in a few minutes.
+8. **Progressive build-up.** Phases 2–5 use placeholder primitive meshes. GLB assets arrive in
+   Phase 6 through an asset loader that already exists from Phase 2.
+
+---
+
+## 2. Technology Stack
+
+| Layer | Choice | Notes |
+| --- | --- | --- |
+| UI framework | React | Function components and hooks only |
+| Language | TypeScript (strict mode) | No `any` in new code unless documented |
+| Build tool | Vite | Dev server, production build, static output in `dist/` |
+| 3D engine | Three.js with WebGL 2 | Plain Three.js, no react-three-fiber (ADR-001) |
+| Styling | Tailwind CSS | Utility classes plus a small theme with CSS variables for the palette |
+| Audio | Web Audio API | Direct use, no audio library (ADR-007) |
+| Persistence | Browser `localStorage` | Versioned JSON save (ADR-008) |
+| Physics | Custom arcade code | No physics library (ADR-002) |
+| Unit tests (pure logic) | Vitest | Dev dependency only (ADR-016) |
+| Lint and format | ESLint + Prettier | Dev dependencies only |
+| Version control | Git + GitHub | `main` branch, small focused commits |
+
+Version policy: Phase 1 installs the current stable release of each package and pins it in
+`package.json` with the exact version locked in `package-lock.json`. Do not use canary or
+beta releases. Node.js 22 LTS is the development runtime. Upgrades happen on purpose, one at
+a time, with a build and a quick manual check.
+
+Runtime dependency list (small on purpose): `react`, `react-dom`, `three`. Tailwind,
+TypeScript, Vite, ESLint, Prettier and Vitest are development dependencies. Nothing else is
+added without an ADR.
+
+---
+
+## 3. System Overview
+
+```mermaid
+flowchart TB
+    subgraph UI["React UI layer (DOM)"]
+        Screens["Screens: Menu, Garage, Settings, HowToPlay, Loading"]
+        HUD["HUD overlay: Score, Combo, Nitro, Damage, Speedometer, TouchControls"]
+        Overlays["Overlays: Pause, GameOver, Rotate, ContextLost"]
+        Store["UI store hook (useSyncExternalStore)"]
+    end
+
+    Bridge["GameBridge (typed API: commands in, snapshots out)"]
+
+    subgraph Engine["Game engine (plain TypeScript + Three.js, owns canvas)"]
+        Game["GameEngine (facade and phase state machine)"]
+        Loop["GameLoop (RAF + fixed 60 Hz step)"]
+        Input["InputManager"]
+        World["HighwayManager"]
+        Player["PlayerVehicle"]
+        Traffic["TrafficSystem"]
+        Police["PoliceSystem"]
+        Collision["CollisionSystem"]
+        Score["ScoreSystem"]
+        Director["DifficultyDirector"]
+        Camera["CameraRig"]
+        Render["Renderer, Lighting, Sky, Particles"]
+        Audio["AudioEngine"]
+        Save["SaveManager"]
+        Assets["AssetLoader"]
+    end
+
+    Storage[("localStorage")]
+    AudioHW["Web Audio output"]
+    GPU["WebGL 2 canvas"]
+
+    Screens --> Store
+    HUD --> Store
+    Overlays --> Store
+    Store --> Bridge
+    Bridge --> Game
+    Game --> Loop
+    Loop --> Input
+    Loop --> Player
+    Loop --> Traffic
+    Loop --> Police
+    Loop --> Collision
+    Loop --> Score
+    Loop --> Director
+    Loop --> World
+    Loop --> Camera
+    Loop --> Render
+    Loop --> Audio
+    Player --> World
+    Traffic --> World
+    Police --> Player
+    Police --> Traffic
+    Collision --> Player
+    Collision --> Traffic
+    Collision --> Police
+    Collision --> Score
+    Score --> Bridge
+    Director --> Traffic
+    Director --> Police
+    Save --> Storage
+    Game --> Save
+    Game --> Assets
+    Game --> Audio
+    Audio --> AudioHW
+    Render --> GPU
+```
+
+Key point: the arrow from `Score` to `Bridge` (and the engine's snapshot publisher) is the
+only path back to React. Everything else stays inside the engine.
+
+---
+
+## 4. React and Engine Boundary (GameBridge)
+
+### 4.1 Contract
+
+```ts
+// src/shared/types.ts (design sketch)
+
+export type GamePhase =
+  | 'boot' | 'loading' | 'menu' | 'countdown' | 'playing' | 'paused' | 'gameover';
+
+export type GraphicsProfileSetting = 'auto' | 'low' | 'medium' | 'high';
+export type GraphicsProfile = 'low' | 'medium' | 'high';
+
+export interface HudSnapshot {
+  speedKmh: number;
+  distanceM: number;
+  score: number;
+  combo: number;            // 1.0 .. 3.0
+  comboTimeRatio: number;   // 1 .. 0, time left on combo window
+  nitro: number;            // 0 .. 100
+  nitroActive: boolean;
+  damage: number;           // 0 .. 100
+  pursuitStage: number;     // 1 .. 3
+  activePolice: number;
+  bestScore: number;
+  popups: Array<{ id: number; kind: 'nearmiss' | 'takedown' | 'info'; text: string }>;
+}
+
+export interface RunSummary {
+  distanceM: number;
+  score: number;
+  bestScore: number;
+  newBest: boolean;
+  maxCombo: number;
+  nearMisses: number;
+  takedowns: number;
+  pursuitPointsEarned: number;
+}
+
+export interface GameSnapshot {
+  phase: GamePhase;
+  loading: { progress: number; label: string };
+  hud: HudSnapshot | null;
+  runSummary: RunSummary | null;
+  save: SaveDataV1;              // read-only copy; replaced when save data changes
+  perf: PerfSnapshot | null;     // only filled when ?debug=perf is set
+}
+
+export interface GameBridge {
+  // UI -> engine commands
+  startRun(): void;
+  pause(): void;
+  resume(): void;
+  restartRun(): void;
+  returnToMenu(): void;
+  setGraphicsProfile(setting: GraphicsProfileSetting): void;
+  setVolumes(volumes: Partial<Volumes>): void;
+  setReducedFlash(enabled: boolean): void;
+  resetSaveData(): void;
+  // engine -> UI state
+  getSnapshot(): GameSnapshot;   // returns the same object reference until something changes
+  subscribe(listener: () => void): () => void;
+}
+```
+
+### 4.2 How the bridge works
+
+- `GameEngine` creates the bridge (or *is* the bridge implementation) and exposes it as
+  `window.__game` only in development for debugging.
+- The UI reads state with `useSyncExternalStore(bridge.subscribe, bridge.getSnapshot)` and
+  selector helpers. `getSnapshot()` returns a cached immutable object. A new object is created
+  only when state actually changes.
+- Snapshot publish rules:
+  - Phase changes: published immediately.
+  - Save and settings changes: published immediately.
+  - HUD: published at **15 Hz** (every fourth simulation block at 60 Hz) while playing.
+  - Run summary: published once on game over.
+  - Perf overlay data: published at 4 Hz only when the debug flag is on.
+- Commands are ignored when they are not valid for the current phase (for example, `pause()`
+  in the menu). The engine logs a warning in development only.
+- React components subscribe to narrow slices (for example `s => s.hud?.speedKmh`) so a HUD
+  update re-renders only the changed widget.
+
+### 4.3 Ownership of the canvas
+
+- `GameCanvas` is a React component that renders one `<canvas>` and one container `<div>`.
+  On mount it calls `createGame(canvasContainer, bridge)` (or the engine is created once at
+  app start and attached). On unmount (only in development hot reload) it calls
+  `engine.dispose()`.
+- The canvas fills its container with CSS (`position: absolute; inset: 0`). The engine sizes
+  the drawing buffer from the container size and pixel ratio; React never sets canvas width
+  or height.
+- The engine listens to `ResizeObserver` on the container and to `window` resize/orientation
+  events. It debounces resize handling by one frame.
+
+### 4.4 What belongs on which side
+
+| Concern | React UI | Engine |
+| --- | --- | --- |
+| Screen routing (menu, HUD, overlays) | Yes | No |
+| Buttons, sliders, labels, icons | Yes | No |
+| Touch and keyboard capture | No | Yes |
+| Game rules, physics, AI, spawning | No | Yes |
+| Score and save data | Displays it, sends change commands | Owns and writes it |
+| Graphics profile selection UI | Yes (Settings screen) | Applies it |
+| Speed lines, vignette overlay (DOM) | Yes, driven by HUD snapshot | Provides values |
+| Countdown text, popups | Yes, driven by snapshot | Triggers them via snapshot/events |
+
+---
+
+## 5. Game Loop and Application State
+
+### 5.1 Game phases
+
+```mermaid
+stateDiagram-v2
+    [*] --> boot
+    boot --> loading : engine created, assets requested
+    loading --> menu : assets ready, scene compiled
+    menu --> countdown : startRun()
+    countdown --> playing : 3 s elapsed
+    playing --> paused : pause() or Esc
+    paused --> playing : resume() then 1 s countdown
+    paused --> menu : returnToMenu()
+    playing --> gameover : damage reaches 0, 0.6 s slow-motion
+    gameover --> countdown : restartRun()
+    gameover --> menu : returnToMenu()
+```
+
+- Phase lives in `GameEngine` (`PhaseMachine`). React only mirrors it through the snapshot.
+- `menu` keeps rendering the 3D scene with an idle camera. The loop is always running after
+  `loading` (also in `menu` and `gameover`).
+- Assets load during `boot`/`loading`. The menu appears after critical assets load (Section 14).
+
+### 5.2 The loop (fixed timestep with interpolation)
+
+```mermaid
+flowchart LR
+    RAF["requestAnimationFrame(t)"] --> Delta["delta = clamp(t - last, 0, 0.1 s)"]
+    Delta --> Acc["accumulator += delta"]
+    Acc --> Check{"accumulator >= 1/60 s and steps < 5?"}
+    Check -->|yes| Step["fixedUpdate(1/60): input, player, traffic, police, collision, score, director, world, save-step"]
+    Step --> Check
+    Check -->|no| Render["render(alpha = accumulator / (1/60))"]
+    Render --> Publish["publish HUD every 4th block / perf every 0.25 s"]
+    Publish --> RAF
+```
+
+Rules:
+
+- Fixed step: `FIXED_DT = 1/60` s. The simulation always advances in equal steps, so behavior
+  is the same at 30, 60 or 144 FPS.
+- `accumulator` is capped: at most 5 steps per frame. Extra time (after a tab switch or a
+  long hitch) is dropped. This prevents a "spiral of death" where the game tries to catch up.
+- `render(alpha)` draws vehicles at `lerp(previous, current, alpha)` positions so motion is
+  smooth even when the display refresh rate is not a multiple of 60 Hz.
+- When `document.hidden` becomes true during `playing`, the engine auto-pauses.
+- In `paused`, `gameover` (after the slow-motion finishes) and `menu` (reduced activity), the
+  simulation does not step. The loop still renders the scene.
+- The loop stops RAF when the tab is hidden and restarts cleanly on return (no time jump).
+
+### 5.3 Fixed update order
+
+The order is fixed and deterministic:
+
+1. **InputManager.sample()** — build this step's `InputState`.
+2. **PlayerVehicle.step(dt, input)** — speed, lateral position, nitro, invulnerability timer.
+3. **TrafficSystem.step(dt)** — move traffic, despawn behind the player.
+4. **PoliceSystem.step(dt)** — AI state machines, movement, traffic avoidance.
+5. **CollisionSystem.step()** — detect contacts, resolve positions, emit collision events.
+6. **ScoreSystem / damage application** — apply damage (with mercy time), add score, combo,
+   nitro gains, takedowns, popups.
+7. **DifficultyDirector.step(dt)** — update pursuit stage, request police/traffic spawns.
+8. **TrafficSystem / PoliceSystem spawn queues** — place new vehicles from pools.
+9. **HighwayManager.recycle(anchorS)** — recycle segments that fell behind.
+10. **Game-over check** — if damage ≤ 0, start slow-motion and go to `gameover`.
+11. **AudioEngine.update(simParams)** — smooth parameters (speed, RPM feel, siren, nitro).
+12. **PerformanceMonitor.sample()** — frame timing for adaptive resolution (once per render
+    frame, not per step).
+
+`render(alpha)` then updates visual-only things: wheel spin, body roll/pitch smoothing,
+siren flash phase, particle emission, camera rig, scene matrix updates and the WebGL draw.
+
+---
+
+## 6. Rendering Architecture
+
+### 6.1 Scene graph
+
+```mermaid
+flowchart TB
+    Scene["THREE.Scene"]
+    Scene --> Sky["SkyDome (gradient shader, fog color match)"]
+    Scene --> Lights["Lighting: HemisphereLight + DirectionalLight (sun, shadow on Medium/High)"]
+    Scene --> Highway["HighwayManager (6 pooled segments, 100 m each)"]
+    Scene --> PlayerRoot["PlayerVehicle visual root (z = 0 anchor)"]
+    Scene --> TrafficRoot["Traffic pool (12 VehicleVisual instances)"]
+    Scene --> PoliceRoot["Police pool (3 VehicleVisual instances)"]
+    Scene --> FX["ParticleSystem (pooled Points + InstancedMesh quads)"]
+    Scene --> BlobShadows["Blob shadow quads (Low, and under cars on Medium/High if needed)"]
+    Scene --> Camera["PerspectiveCamera (CameraRig)"]
+```
+
+### 6.2 Coordinate system and player-anchored world
+
+- Units: meters. Y is up. Forward along the highway is **−Z**. Right is +X.
+- **Track position `s`** (meters, monotonically increasing with distance driven) is the true
+  position of every vehicle along the highway. It is stored as a double-precision number, so
+  there is no precision problem even after hours of driving.
+- **Player anchor:** the player's track position `s_player` defines the anchor. In render
+  space, everything is placed relative to the anchor:
+
+  ```
+  renderZ(object) = -(object.s - s_player)     // objects ahead have negative z (in front)
+  renderX(object) = object.x                   // lateral position, lane centers at -3.6, 0, +3.6
+  ```
+
+- The player car therefore always sits at `z = 0`, `x = lateralPosition`. The world scrolls
+  past it. Distance travelled is `s_player` (minus the value at run start).
+- Camera is placed behind at `z = +6.5`, `y = +2.4`, looking forward at the player.
+- Consequences:
+  - Highway and vehicle coordinates never grow large, so float32 vertex precision is safe.
+  - The player's motion is only lateral; forward motion is expressed by the world moving.
+  - Traffic and police "speed" is relative: `renderDz per second = -(vehicle.speed − player.speed)`.
+  - The simulation still runs in track space (`s`), so scoring, gaps and AI are natural.
+
+This is ADR-004. Every module that places an object uses `HighwayManager.trackToRenderZ(s)`.
+
+### 6.3 Renderer setup
+
+| Setting | Value |
+| --- | --- |
+| Context | `WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', alpha: false })` |
+| WebGL version | WebGL 2 (Three.js default; verify `renderer.capabilities.isWebGL2`) |
+| Color space | `outputColorSpace = SRGBColorSpace` |
+| Tone mapping | `ACESFilmicToneMapping`, exposure tuned in Phase 6 (start 1.0) |
+| Shadows | `PCFShadowMap` (Medium), `PCFSoftShadowMap` (High), off on Low |
+| Pixel ratio | `min(devicePixelRatio, profile.maxDpr) * resolutionScale` |
+| Clear color | Horizon haze color (also the fog color) |
+| Auto clear | Yes |
+| Resize | `ResizeObserver` on the container, debounced one frame |
+
+Context loss handling: listen for `webglcontextlost` (call `preventDefault()`), pause the
+run, show the `ContextLost` overlay through the bridge, and on `webglcontextrestored` reload
+the page (simplest reliable recovery for V1).
+
+### 6.4 Materials and lights
+
+- Shared material cache (`Materials.ts`): every material is created once from the loaded
+  textures. Cars use per-instance color tint on cloned materials only where needed (traffic
+  colors).
+- One `DirectionalLight` (sun) + one `HemisphereLight`. No other lights. Headlights, tail
+  lights, sirens and lamps are emissive materials (plus additive sprites for siren glow).
+- Fog: `THREE.Fog(fogColor, near, far)` with values per profile (see `PERFORMANCE_PLAN.md`).
+- Shadow: one directional light with an orthographic camera whose target follows the anchor
+  15 m ahead (Medium: 60 m box, 1024²; High: 80 m box, 2048²).
+
+### 6.5 Adaptive resolution
+
+`AdaptiveResolution.ts` samples smoothed frame time and updates `resolutionScale` once per
+second, as described in `PERFORMANCE_PLAN.md` Section 4. It only calls
+`renderer.setPixelRatio(...)`; it never touches gameplay.
+
+---
+
+## 7. Input Management
+
+### 7.1 Design
+
+Input is pulled (sampled) once per fixed step. Sources write into a shared raw state; the
+`InputManager` merges them into one `InputState`:
+
+```ts
+// design sketch
+export interface InputState {
+  steer: number;      // -1 (left) .. +1 (right)
+  throttle: number;   // 0 .. 1
+  brake: number;      // 0 .. 1
+  nitro: boolean;     // held
+}
+```
+
+```mermaid
+flowchart LR
+    KB["KeyboardSource (keydown/keyup, uses event.code)"] --> IM["InputManager.merge()"]
+    Touch["TouchSource (Pointer Events, per pointerId)"] --> IM
+    IM --> PS["InputState for this step"]
+    PS --> Player["PlayerVehicle.step()"]
+    IM -->|"pause edge"| Game["GameEngine.pause() toggle"]
+```
+
+### 7.2 Rules
+
+- Keyboard: `W/ArrowUp` throttle, `S/ArrowDown` brake, `A/ArrowLeft` and `D/ArrowRight`
+  steer, `ShiftLeft/ShiftRight/Space` nitro, `Escape/KeyP` pause edge. A `keydown` for pause
+  toggles pause once (not per step). All keys are cleared on `window.blur` and
+  `visibilitychange`.
+- Touch: left steering zone produces steer `-1` or `+1` (with a short ramp of about 0.12 s
+  for smooth lane changes). Brake and nitro buttons are digital. Throttle is always 1 on
+  touch (auto-accelerate; see Section 17).
+- Steering smoothing happens in `PlayerVehicle`, not in the input sources. Sources report raw
+  intent only.
+- No input is read in the UI layer. Touch buttons live in React but only because they are DOM
+  elements; they call `touchSource.setSteer(-1)` etc. through a small injected controller.
+- The game prevents default browser behavior only for game keys when the canvas area is
+  active, and uses `touch-action: none` on the game surface.
+- On `countdown` and `paused` phases, driving input is ignored (steer state is zeroed).
+
+---
+
+## 8. Player Vehicle System
+
+### 8.1 Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `vehicles/VehicleBody.ts` | Shared arcade motion math: speed, lateral position, lane limits, deceleration. Pure logic, unit-tested. |
+| `vehicles/PlayerVehicle.ts` | Player state: damage, nitro, mercy timer, combo-relevant flags. Applies `InputState` to a `VehicleBody`. Emits gameplay facts (nitro started, edge hit). |
+| `vehicles/VehicleVisual.ts` | Three.js group for a car: body mesh (placeholder or GLB), wheels, light materials, blob shadow. Visual-only animation: wheel spin, body roll, pitch, yaw. |
+| `vehicles/PlayerVehicle.ts` (visual hookup) | Owns the player `VehicleVisual` and places it at `(x, 0, 0)` with interpolation. |
+
+### 8.2 Arcade motion model (per fixed step)
+
+```
+// Direction and intent
+throttle = input.throttle
+brake    = input.brake
+nitroActive = player.nitro >= MIN_NITRO && input.nitro && !nitroLocked
+
+// Longitudinal
+topSpeed = nitroActive ? BALANCE.nitroTopSpeed : BALANCE.topSpeed
+if nitroActive: accelerate toward topSpeed with nitroAccel; nitro -= drain * dt
+else if throttle > 0: accelerate toward topSpeed at accel that tapers near top speed
+else if brake > 0: decelerate at brakeDecel
+else: decelerate at coastDecel
+speed = clamp(speed, minCrawlSpeed, topSpeed)
+
+// Lateral
+steerTarget = input.steer
+steerAmount = moveTowards(steerAmount, steerTarget, dt / steerResponseTime)
+maxLateral = maxLateralSpeed * clamp(speed / topSpeed, 0, 1)
+lateralVelocity = steerAmount * maxLateral
+lateralPosition += lateralVelocity * dt
+clamp lateralPosition to [-lateralLimit, +lateralLimit]; if clamped, apply edge scrub (speed loss) and emit "edgeScrape" fact
+
+// Track position
+s += speed * dt
+```
+
+Details:
+
+- `speed / topSpeed` scaling means the car cannot slide sideways at low speed, and feels most
+  agile at high speed.
+- Nitro has a small activation lock (for example 0.25 s) after it empties, so holding the
+  nitro key at 0 does not stutter on and off.
+- Braking at low speed holds `minCrawlSpeed` (about 2.8 m/s). The player never reverses.
+- When damage hits 0, throttle is cut and the car coasts; the game enters slow-motion for
+  0.6 s before `gameover`.
+- Traffic and police reuse `VehicleBody` with simpler steering inputs (police) or fixed lane
+  and speed (traffic).
+
+---
+
+## 9. Police AI System
+
+### 9.1 Structure
+
+- `systems/PoliceSystem.ts` owns a pool of 3 `PoliceUnit` objects (one per slot), the active
+  count, spawn timing and the target count from `DifficultyDirector`.
+- Each `PoliceUnit` has a `PoliceState` (`spawning`, `pursuing`, `attacking`, `recovering`,
+  `disabled`), a `VehicleBody`, health, lane target, timers and an `aggression` value
+  (randomized 0.8–1.2 at spawn).
+- The player's track position and lane are readable through a small `PlayerView` interface
+  passed to the police system (no direct coupling to the React side).
+
+### 9.2 State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> spawning : spawn requested and slot free
+    spawning --> pursuing : 1.0 s passed and visible behind player
+    pursuing --> attacking : gap <= 25 m
+    pursuing --> recovering : gap > 250 m (lost contact, respawn)
+    attacking --> recovering : ram finished, overshoot, or 6 s timeout
+    attacking --> disabled : health <= 0
+    pursuing --> disabled : health <= 0
+    recovering --> pursuing : gap between 30 and 60 m and 2 s elapsed
+    recovering --> disabled : health <= 0
+    disabled --> [*] : after 1.5 s spin-out, return to pool
+```
+
+| State | Steering target | Speed target | Exit conditions |
+| --- | --- | --- | --- |
+| `spawning` | Spawn lane, straight | playerSpeed + 15 m/s (capped at police top speed) | After 1.0 s invulnerable time and gap ≤ 110 m → `pursuing` |
+| `pursuing` | Player's current lane center | If gap > 20 m: police top speed (255 km/h). If gap 8–20 m: playerSpeed + 4 m/s. If gap < 8 m: playerSpeed | gap ≤ 25 m → `attacking`; gap > 250 m → remove and re-queue |
+| `attacking` | Offset toward player's lane (rear ram) or adjacent lane then inward (side ram, chosen by `aggression` and random roll) | Player speed ± 2 m/s to stay alongside | Contact or overshoot (police s > player s + 15 m) or 6 s → `recovering` |
+| `recovering` | Adjacent lane away from player | playerSpeed − 8 m/s, minimum 25 m/s | gap ≥ 30 m and timer ≥ 2 s → `pursuing`; gap > 250 m → remove and re-queue |
+| `disabled` | None (spin-out animation) | Decelerate to stop | 1.5 s timer → slot freed, takedown already awarded |
+
+### 9.3 Traffic avoidance (inside pursuing, attacking, recovering)
+
+Each step, look 35 m ahead in the police car's current lane:
+
+1. If a traffic vehicle is in that lane and closer than 35 m: try to change to an adjacent
+   lane that is free for 30 m behind and 45 m ahead. If no free lane: brake to traffic speed.
+2. Apply the chosen lane center as the steering target (unless the state target has priority:
+   in `attacking`, the player ram target has priority, but the brake rule still applies to
+   avoid a crash).
+
+Crashing into traffic: police health drops 15–25 (by closing speed), the unit enters
+`recovering`. This is how skilled players get indirect takedowns.
+
+### 9.4 Health and takedowns
+
+- Police health: 100.
+- Nitro ram by the player: 30–40 health (solid hit), plus the police car is pushed away.
+- Player contact without nitro: 5–8 health to police, 8–15 damage to player.
+- Traffic crash: 15–25 health.
+- At health ≤ 0 → `disabled`: emit `police:disabled` once → `ScoreSystem` awards the takedown;
+  after 1.5 s the slot is freed and `PoliceSystem` may request a replacement after the 8 s
+  re-queue delay.
+
+### 9.5 Spawning
+
+- Spawn position: 90–120 m behind the player (`s = s_player − rand(90, 120)`), in a random
+  lane that is free of traffic/police. This is behind the camera, so police always arrive
+  from behind.
+- The unit is not collidable for the first 1.0 s (also off-screen).
+- Spawn is requested by `DifficultyDirector` when active police < target and the 8 s slot
+  delay has passed.
+
+---
+
+## 10. Traffic System
+
+### 10.1 Data and pool
+
+- Pool size: 12 `TrafficVehicle` objects, each with a `VehicleVisual` and a `VehicleBody`.
+- Vehicle types by weighted random: sedan 55%, van 25%, box truck 20%. Early in a run
+  (first 500 m) trucks are 10% so the start is gentle.
+- Each vehicle: `type`, `lane`, `x`, `speed`, `s`, `length`, `width`, `colorIndex`, `active`.
+
+### 10.2 Spawning rules (implements GAME_DESIGN.md Section 9)
+
+Spawn checks run at most every 0.35 s:
+
+1. Only spawn ahead of the camera: `s_spawn = s_player + rand(320, 420)` (inside the fogged
+   far end, never inside visible close range).
+2. Pick the spawn lane at random, with these rejections:
+   - Another traffic vehicle in the same lane within 25 m of `s_spawn` (also accounting for
+     vehicles that will be nearby after relative motion, using a simple 60 m lane window).
+   - The spawn would create a "wall": compute the set of lanes occupied within
+     `[s_spawn, s_spawn + 60]` including already active traffic; if the spawn would make all
+     three lanes occupied in any 60 m window, reject.
+3. The resulting lane occupancy over time is approximated by simple speed classes (trucks
+   slowest, sedans fastest), so relative motion does not collapse the open lane. A debug
+   check in development verifies the "one open lane in every 60 m" rule each spawn (Phase 4).
+4. Spawn until active traffic reaches `DifficultyDirector.trafficTarget`.
+
+### 10.3 Update
+
+- `s += speed * dt` for each active vehicle.
+- Despawn when `s < s_player − 60` (back to pool, `active = false`).
+- Traffic never changes lanes in V1.
+- Visual placement uses the anchor formula: `z = -(s − s_player)`, `x = lane center`.
+- Tail light emissive and brake state are visual only.
+
+---
+
+## 11. Highway Segment Recycling
+
+### 11.1 Layout
+
+- Segment length: **100 m**. Pool size: **6** segments (`HighwaySegment`).
+- Each segment has an integer index `k`. Segment `k` covers track range `[k·100, (k+1)·100)`.
+- With the player anchor at `s_player`, the visible pool covers roughly 500 m ahead and
+  100 m behind (fog hides the far boundary, which is at 450–480 m on Medium/High).
+
+### 11.2 Placement and recycling
+
+```
+// Initial fill at run start (with s_player = 0, player near the start of segment 0):
+firstIndex = floor(s_player / 100) - 1
+for i in 0..5: segment[i].index = firstIndex + i; place(segment[i])
+
+// Every fixed step:
+recycle(s_player):
+  for each segment in pool:
+    segStartZ = -(seg.index * 100 - s_player)            // render-space z of segment start
+    segEndZ   = -(seg.index * 100 + 100 - s_player)     // render-space z of segment end (more negative = further ahead)
+    if segStartZ > RECYCLE_BEHIND (100 m):               // whole segment is more than 100 m behind
+      seg.index = maxIndex + 1                           // next index beyond the furthest segment
+      place(seg)                                         // set position.z, mark world matrix dirty
+```
+
+- `place(seg)` sets `seg.mesh.position.z = -(seg.index * 100 - s_player)` and, for scenery
+  variety, toggles optional prop variants and sign textures using `(index, seed)`. All
+  variants share the same geometry and materials, so no loading happens at recycle time.
+- Lane dash phase and barrier geometry are made so that segment ends join without a visible
+  seam. The first segment placed at the start is behind the player, so there is never a gap
+  in front.
+- Recycling cost is one position update and a few flag changes. No meshes are created or
+  destroyed.
+
+### 11.3 Why this is safe
+
+- Track indices are integers, so floating-point drift does not matter; positions are always
+  computed from the current `s_player`.
+- Police and traffic do not interact with segments at all; they only need `s`.
+- Fog end is always shorter than the distance to the furthest recycled boundary (500 m ahead
+  at pool end, minus the 100 m the last segment might lose when it wraps).
+
+---
+
+## 12. Collision System
+
+### 12.1 Model
+
+All vehicles are axis-aligned in XZ except the player, who can optionally have a small yaw
+for visuals only. For gameplay, every vehicle has a **2D oriented box in the XZ plane**
+(center, half-width, half-length, yaw). For V1 the player's gameplay yaw is 0 (steering is
+lateral movement), so the player box is axis-aligned. The SAT code supports a general yaw
+angle for future use.
+
+Broadphase: sort or compare track intervals `[s − length/2, s + length/2]` expanded by a
+margin (for example 0.5 m). Only pairs whose intervals overlap and whose lateral boxes are
+within reach are tested with the 2D Separating Axis Test (SAT) on the X and Z axes (4 axes
+when yaw is non-zero).
+
+```mermaid
+flowchart LR
+    A["Candidate pairs: player-traffic (12), player-police (3), police-traffic (3x12), police-police (3)"] --> B{"Z-interval overlap?"}
+    B -->|no| X["Skip"]
+    B -->|yes| C{"X-interval overlap (expanded by margin)?"}
+    C -->|no| X
+    C -->|yes| D["2D SAT: penetration depth and axis"]
+    D --> E{"Penetration > 0?"}
+    E -->|no| X
+    E -->|yes| F["Resolve: separate along smallest axis, compute closing speed, emit CollisionEvent"]
+```
+
+### 12.2 Resolution and damage
+
+No physics engine. A collision is resolved with simple arcade rules:
+
+1. **Separate** the two boxes along the smallest penetration axis (mostly lateral or
+   longitudinal).
+2. **Compute closing speed** from both vehicles' velocities along the collision normal.
+3. **Resolve velocities:**
+   - Player vs traffic: player speed becomes `min(player.speed, traffic.speed) * (1 − loss)`
+     where `loss` grows with closing speed; player is pushed laterally away from the traffic
+     car's lane center by up to 0.6 m (clamped to road limits).
+   - Player vs police: if player nitro is active and the player is the one moving into the
+     police car (closing speed along normal above a threshold), it is a **nitro ram**: police
+     takes 30–40 health, is pushed away, player loses 10–20% speed, player damage 2–5.
+     Otherwise it is a normal player-police contact: player damage 8–15, both slow slightly,
+     police health −5 to −8, player is pushed away.
+   - Police vs police: separate and slow slightly; no damage (keeps things simple).
+   - Police vs traffic: police health −15 to −25, police speed drops to traffic speed.
+4. **Apply to the player** through `PlayerVehicle.applyHit(damage, pushX, speedFactor)`:
+   - If the mercy timer is active, damage and combo reset are ignored, but separation still
+     applies.
+   - Otherwise reduce damage, reset combo (except nitro ram), start the 0.6 s mercy timer,
+     emit a `player:hit` fact for audio, camera shake and particles.
+5. **Events** are emitted once per contact: the pair is added to a contact set and the event
+   fires only on a new contact (not on every step while touching).
+
+### 12.3 Why not a physics engine
+
+With at most 16 vehicles and a 2D box test, the work is well under 0.5 ms per step. All
+motion is arcade-style anyway: no tire slip models, no body roll physics, no hinges. A physics
+library would add download size, CPU cost and tuning complexity with no gameplay benefit
+(ADR-002).
+
+---
+
+## 13. Camera System
+
+`render/CameraRig.ts` owns the `PerspectiveCamera`.
+
+| Behavior | Value (initial) |
+| --- | --- |
+| Position | Player anchor + (x offset 0.35 × player.x, height 2.4 m, behind 6.5 m) |
+| Look target | Anchor + (0.5 × player.x, 1.0 m, 12 m ahead) |
+| Follow smoothing | Exponential smoothing (different rates for lateral and vertical), time constant about 0.12 s |
+| Base FOV | 60° |
+| FOV at top speed | up to 72° (linear from 100 km/h to 240 km/h) |
+| FOV with nitro | up to 80°, smoothed with a 0.15 s attack and 0.4 s release |
+| Collision shake | 0.25 s decaying positional/rotational noise, scaled by impact strength |
+| Menu camera | Idle low-angle view of the parked car and the road; gentle sway; no shake |
+| Game over | Camera pulls back slightly and slows over 0.6 s |
+| Aspect | Updated on resize; horizontal FOV safety: vertical FOV stays 60° base, so ultra-wide screens see more on the sides |
+
+- The camera updates in `render(alpha)` using the interpolated player position, so camera
+  motion is smooth at any refresh rate.
+- `prefers-reduced-motion` and the reduced-flash setting lower the shake strength.
+- Camera never clips through vehicles: it is high enough above traffic and there is nothing
+  behind the player except lower lanes of traffic.
+
+---
+
+## 14. Score and Progression
+
+### 14.1 Modules
+
+- `systems/ScoreSystem.ts`: owns score, combo, combo timer, near misses, takedowns, distance
+  score, Pursuit Points calculation, and builds `HudSnapshot` and `RunSummary`. Pure logic,
+  unit-tested.
+- `systems/DifficultyDirector.ts`: owns elapsed run time, pursuit stage (1–3), police target
+  count (capped by profile), traffic target count (capped by profile), and the run distance
+  tiers. It reads `s_player` and time from the loop.
+- `systems/NearMissTracker.ts` (inside ScoreSystem or its own small file): when the player's
+  `s` passes a traffic vehicle's `s` (vehicle moves behind the player), check the lateral gap
+  between car edges, relative speed, and that no contact happened → emit near miss.
+
+### 14.2 Data flow for a scoring event
+
+```
+CollisionSystem / NearMissTracker
+        │ emits fact (typed)
+        ▼
+ScoreSystem.handle(fact)  ──► updates score, combo, nitro gain, popup queue
+        │
+        ├──► PlayerVehicle.addNitro(amount)
+        └──► HUD snapshot (read at 15 Hz publish)
+```
+
+```mermaid
+flowchart LR
+    F["Facts: nearmiss, nitroRam, takedown, playerHit, distanceTick"] --> SS["ScoreSystem"]
+    SS --> Snap["HudSnapshot (cached, replaced on change)"]
+    Snap --> Bridge["GameBridge publish (15 Hz)"]
+    Bridge --> HUD["React HUD"]
+    SS --> Summary["RunSummary on gameover"]
+    Summary --> Save["SaveManager.updateStats()"]
+```
+
+Rules for the numbers (1 point per meter, near miss 75 × combo, takedown 500 × combo, combo
+step ×0.25, combo window 4 s, caps ×3.0, PP = floor(score / 100), nitro gains) are defined
+once in `GAME_DESIGN.md` Section 11 and live in `balance.ts`.
+
+### 14.3 Distance and bests
+
+- `distanceM = s_player − s_playerAtRunStart`.
+- `bestScore` in the HUD is the saved best, updated only at game over.
+- `RunSummary.newBest` is true when `score > previous bestScore`.
+
+---
+
+## 15. Audio System
+
+### 15.1 Graph
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        Eng["EngineSound (2 saw oscillators + lowpass + gain)"]
+        Nitro["NitroSound (noise buffer + bandpass + gain)"]
+        Siren["SirenSound (oscillator + two-tone LFO + gain + panner)"]
+        Scrape["TireScrapeSound (noise + bandpass, gain)"]
+        OneShots["One-shot pool: hit, nearMiss whoosh, takedown, UI click, countdown beep"]
+        Music["Music player (AudioBufferSourceNode loop)"]
+    end
+    Eng --> SfxBus["sfx bus"]
+    Nitro --> SfxBus
+    Siren --> SfxBus
+    Scrape --> SfxBus
+    OneShots --> SfxBus
+    Music --> MusicBus["music bus"]
+    SfxBus --> Master["master gain"]
+    MusicBus --> Master
+    Master --> Dest["AudioContext.destination"]
+```
+
+### 15.2 Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `systems/audio/AudioEngine.ts` | Creates `AudioContext` lazily after the first user gesture, owns buses and volume settings, handles suspend/resume, `dispose()` |
+| `systems/audio/synth/*.ts` | Persistent synth voices: engine, nitro, siren, tire scrape. Each has `update(params)` and `stop()` |
+| `systems/audio/OneShots.ts` | Pool of short buffer sources / synthesized bursts for impacts, near misses, UI |
+| `systems/audio/MusicPlayer.ts` | Loads and loops a music track on the music bus; crossfades between menu and gameplay tracks (0.5 s) |
+
+### 15.3 Rules
+
+- All node creation for continuous sounds happens once at `AudioEngine.init()`. `update()`
+  only sets `AudioParam` values with `setTargetAtTime` (no per-frame node creation).
+- One-shot sounds create a temporary node chain and disconnect it in `onended`.
+- Engine sound mapping: speed 0–300 km/h → fundamental 55–190 Hz, lowpass cutoff 400–3200 Hz,
+  gain rises with throttle and nitro. Values are tuned by ear in Phase 7.
+- Siren: two-tone (about 650 Hz and 900 Hz) alternating every 0.45 s; gain falls with the
+  distance to the nearest active police car, silent when none is active; panned by the
+  nearest car's lateral position.
+- Volumes: master, music, sfx sliders (0–1, saved). Applied as `gain.value`.
+- Pause: duck music and sfx to 30% (with a 0.1 s ramp) or suspend the context; resume on
+  unpause. `visibilitychange` suspends the context.
+- If `AudioContext` is not available or is blocked, the game runs silently and logs a
+  warning once.
+- Mobile: resume the context on `touchend`/`pointerdown` if it is suspended (iOS behavior).
+
+---
+
+## 16. Local Persistence
+
+### 16.1 Module
+
+`save/SaveManager.ts`: load, validate, migrate, write, reset. Synchronous and small.
+
+### 16.2 Schema
+
+```ts
+// src/shared/saveTypes.ts (design sketch)
+export interface SaveDataV1 {
+  version: 1;
+  settings: {
+    graphicsProfile: 'auto' | 'low' | 'medium' | 'high';
+    volumes: { master: number; music: number; sfx: number };  // 0..1
+    autoAccelerate: boolean;   // reserved for V2 manual touch throttle; always true in V1
+    reducedFlash: boolean;
+  };
+  wallet: {
+    pursuitPoints: number;
+  };
+  stats: {
+    bestDistanceM: number;
+    bestScore: number;
+    bestCombo: number;
+    totalRuns: number;
+    totalDistanceM: number;
+    totalNearMisses: number;
+    totalTakedowns: number;
+  };
+  garage: {
+    selectedCarId: 'pursuit_gt';
+    ownedCarIds: ['pursuit_gt'];
+  };
+  flags: {
+    howToPlaySeen: boolean;
+  };
+}
+```
+
+### 16.3 Rules
+
+- Storage key: `highway-pursuit:save`. One JSON object.
+- Load sequence: read → `JSON.parse` → validate types and ranges → if `version` is missing or
+  invalid, fall back to defaults. Unknown future versions are kept untouched and the game
+  starts with defaults in memory (do not overwrite an unknown newer save).
+- If parsing fails, copy the raw string to `highway-pursuit:save.corrupt` (best effort) and
+  start with defaults.
+- Migrations: `migrate(raw)` switch on `version`. V1 only has version 1. Every future schema
+  change adds a migration and bumps the version.
+- Writes are debounced (about 250 ms) and wrapped in try/catch. If `localStorage` is
+  unavailable (private mode, quota), the game keeps working with in-memory state and shows
+  a small "Progress may not be saved" note in Settings.
+- When data is written: settings change (immediately, debounced), run end (stats, bests,
+  wallet), how-to-play seen flag, reset (writes defaults).
+- The save is not written mid-run. Closing the tab during a run loses that run.
+
+---
+
+## 17. Mobile Input Handling
+
+- Detection: `matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0` →
+  shows touch controls and picks the Low default profile.
+- Touch controls (`TouchControls.tsx`) are DOM buttons in the HUD layer. They call a small
+  `TouchInputController` created by the engine and passed to React through the bridge:
+  `setSteerLeft(bool)`, `setSteerRight(bool)`, `setBrake(bool)`, `setNitro(bool)`.
+  (This is the one UI → engine input path; it writes to `TouchSource`, nothing else.)
+- Pointer Events only (`pointerdown`, `pointerup`, `pointercancel`, `pointerleave`), each
+  button tracks the `pointerId` that pressed it, so steering while holding nitro with the
+  second thumb works. `setPointerCapture` keeps the release reliable.
+- Steering: two buttons left/right (hold). Steering is digital; `PlayerVehicle` smoothing
+  makes it feel analog.
+- **V1 touch controls always auto-accelerate.** `TouchSource` reports `throttle = 1` at all
+  times. Brake, steering and nitro change the other inputs only. Touch has no throttle
+  button in V1, because a manual throttle would crowd the layout.
+- The Settings screen shows "Auto-accelerate" as a **disabled toggle with a note** ("Touch
+  controls accelerate automatically in V1"). The `autoAccelerate` field stays in the save
+  schema for a future manual-throttle option (V2). Desktop keyboard always uses manual
+  throttle.
+- Landscape-first: a `matchMedia('(orientation: portrait)')` listener in the UI pauses the
+  run and shows the rotate overlay when touch-primary and portrait.
+- Safe areas: `env(safe-area-inset-*)` padding on the HUD and controls.
+- `contextmenu` is prevented on the game surface (long-press menu on Android).
+
+---
+
+## 18. Asset Loading Architecture
+
+### 18.1 Manifest
+
+```ts
+// src/game/assets/AssetManifest.ts (design sketch)
+export interface AssetEntry {
+  key: string;                 // e.g. 'player_pursuit_gt'
+  url: string;                 // e.g. '/assets/models/player_pursuit_gt.glb'
+  kind: 'glb' | 'audio' | 'texture';
+  optional?: boolean;          // if true, a placeholder is used when loading fails
+  bytes?: number;              // expected size, used for the progress bar
+}
+export const ASSET_MANIFEST: AssetEntry[] = [ /* filled in Phase 6; small in Phase 2 */ ];
+```
+
+- Phase 2–5: the manifest contains only the few assets needed then (fonts are handled by CSS).
+  Placeholder geometry is generated in code, not loaded.
+- Phase 6: the manifest lists all GLBs and audio files with their sizes.
+
+### 18.2 Loader flow
+
+```mermaid
+sequenceDiagram
+    participant UI as React Loading screen
+    participant GE as GameEngine
+    participant AL as AssetLoader
+    participant THREE as GLTFLoader / AudioLoader
+    participant GPU as Renderer
+
+    GE->>AL: loadAll(manifest)
+    AL->>THREE: load glb, audio, textures
+    THREE-->>AL: onProgress (loaded/total)
+    AL-->>GE: progress events (throttled 5 Hz)
+    GE-->>UI: snapshot.loading = { progress, label }
+    AL-->>GE: done (Map of assets)
+    GE->>GPU: compile scene materials (renderer.compile)
+    GE->>AL: build placeholders for optional failures
+    GE->>GE: phase = menu
+```
+
+### 18.3 Rules
+
+- Critical assets (player, police, highway segment, traffic set) must load before the menu.
+  If a critical asset fails, the engine logs the error, uses the placeholder geometry for it,
+  and continues (the game must never be stuck on the loading screen). A visible small
+  warning "Some assets failed to load" appears in the menu in development only.
+- `renderer.compile(scene, camera)` runs once at the end of loading to avoid first-frame
+  shader compilation hitches.
+- Models are normalized on load: find the named wheel nodes, store the material list, compute
+  the bounding box for collision sizes (must match `balance.ts`; a mismatch logs a warning).
+- Audio files are decoded once. Music tracks are decoded lazily when first needed, with the
+  previous track released.
+- No runtime loading during a run in V1. Restart reuses everything already in memory.
+- File paths are relative to the base URL so the build works on static hosts and portal
+  packaging (`import.meta.env.BASE_URL`).
+
+---
+
+## 19. Error Handling and Edge Cases
+
+| Case | Handling |
+| --- | --- |
+| WebGL 2 not available | Show a static DOM message "WebGL 2 is required" with browser advice; do not start the engine |
+| WebGL context lost | `preventDefault`, pause the run, show overlay with Reload button |
+| Tab hidden during run | Auto-pause; suspend audio context |
+| Window blur | Clear all keys |
+| `localStorage` blocked | In-memory state, note in Settings |
+| Corrupt save | Defaults; raw copy kept under `.corrupt` key |
+| Audio blocked | Silent mode, no errors shown to the user |
+| Asset load failure | Placeholder geometry; warning in dev |
+| Device pixel ratio changes (moving window to another monitor) | `resize` handler re-reads `devicePixelRatio` |
+| Orientation change during run (mobile) | Portrait → pause + rotate overlay; landscape → show resume countdown |
+
+---
+
+## 20. Testing Strategy
+
+| Layer | Method |
+| --- | --- |
+| Pure logic: `VehicleBody` step, collision SAT and damage rules, `ScoreSystem`, `SaveManager` validate/migrate, `Rng`, police state transitions (as pure functions), difficulty director | Vitest unit tests (run with `npm test`) |
+| Rendering, input feel, audio, layout | Manual checklist per phase in the phase report (the developer plays on desktop and, from Phase 8, on a real phone) |
+| Performance | Debug overlay (`?debug=perf`) and the test protocol in `PERFORMANCE_PLAN.md` Section 9 |
+| Regression | Re-run the earlier phase acceptance checks that touch changed modules |
+
+Tests are written for logic that has clear inputs and outputs. Do not write tests for
+Three.js rendering or DOM layout in V1. No end-to-end browser test suite in V1.
+
+---
+
+## 21. Build and Deployment Architecture
+
+- `npm run dev` — Vite dev server with HMR on `http://localhost:5173`.
+- `npm run build` — type-check (`tsc -b`) + Vite production build to `dist/`.
+- `npm run preview` — serves `dist/` locally.
+- `npm test` — Vitest (pure logic tests).
+- `npm run lint` — ESLint.
+- Vite config: `base: './'` so the build can be hosted in a subfolder or zipped for a
+  portal. Target: modern evergreen browsers (ES2020+). No source maps in the public deploy.
+- Deployment target (Phase 9): a static host. Primary: GitHub Pages (build artifact). The
+  same `dist/` folder works on Netlify, Cloudflare Pages or itch.io HTML5 upload. No server
+  code, no environment variables, no secrets in the client.
+- Repository: one repository for the project, `main` is always working. Commit style:
+  short imperative subject. Phase work is kept in small commits.
+
+---
+
+## 22. Module Responsibility Summary
+
+| Module (planned path) | Responsibility | Talks to |
+| --- | --- | --- |
+| `src/main.tsx`, `src/app/App.tsx` | Mount React, create the engine, show the screen for the current phase | bridge |
+| `src/app/screens/*` | Menu, Garage, Settings, HowToPlay, Loading, HUD, Pause, GameOver, Rotate, ContextLost | UI store, bridge commands |
+| `src/app/components/*` | Button, Panel, Slider, StatBar, Speedometer, NitroBar, DamageBar, icons | — |
+| `src/app/store/useGame.ts` | `useSyncExternalStore` hooks and selectors | bridge |
+| `src/shared/*` | Types shared by UI and engine: snapshot, HUD, save, profiles, bridge interface | — |
+| `src/game/GameEngine.ts` | Facade: owns subsystems, phase machine, command handling, snapshot publishing, dispose | all engine modules, bridge |
+| `src/game/core/GameLoop.ts` | RAF, accumulator, fixed steps, render call, visibility handling | GameEngine |
+| `src/game/core/EventBus.ts` | Typed internal events for gameplay facts | Score, Audio, FX |
+| `src/game/core/Rng.ts` | Seeded random numbers (mulberry32) | spawners, visuals |
+| `src/game/config/balance.ts` | All gameplay constants | everything in gameplay |
+| `src/game/config/graphicsProfiles.ts` | Low/Medium/High settings | Renderer, AdaptiveResolution, spawners |
+| `src/game/render/Renderer.ts` | WebGLRenderer, resize, pixel ratio, context loss | GameEngine |
+| `src/game/render/AdaptiveResolution.ts` | Frame-time monitor and resolution scale | Renderer, PerfSnapshot |
+| `src/game/render/CameraRig.ts` | Chase camera, FOV, shake | PlayerVehicle, settings |
+| `src/game/render/Lighting.ts`, `SkyDome.ts`, `Materials.ts` | Lights, sky, shared materials | Highway, vehicles |
+| `src/game/render/PerfOverlay.ts` | In-canvas/DOM debug overlay when enabled | PerformanceMonitor |
+| `src/game/world/HighwayManager.ts`, `HighwaySegment.ts`, `SceneryFactory.ts` | Segment pool, recycling, track-to-render placement, scenery variants | Renderer, GameEngine |
+| `src/game/vehicles/VehicleBody.ts` | Arcade motion math | Player, Traffic, Police |
+| `src/game/vehicles/PlayerVehicle.ts` | Player state and rules | InputManager, Collision, Score |
+| `src/game/vehicles/VehicleVisual.ts`, `VehicleFactory.ts` | Visual car instances, placeholder or GLB, animations | pools, renderer |
+| `src/game/systems/TrafficSystem.ts` | Traffic pool, spawning rules, movement | Highway, Director, Collision |
+| `src/game/systems/PoliceSystem.ts`, `PoliceUnit.ts` | Police pool, AI state machine, spawning | Player, Traffic, Director, Collision |
+| `src/game/systems/CollisionSystem.ts` | Broadphase, SAT, resolution rules, contact events | Player, Traffic, Police, Score |
+| `src/game/systems/ScoreSystem.ts` | Score, combo, near misses, takedowns, HUD snapshot, run summary | facts, Player, SaveManager |
+| `src/game/systems/DifficultyDirector.ts` | Pursuit stage, traffic/police targets, tier ramp | Traffic, Police |
+| `src/game/systems/InputManager.ts`, `KeyboardSource.ts`, `TouchSource.ts` | Raw input capture, merging | Player, GameEngine |
+| `src/game/systems/ParticleSystem.ts` | Pooled particles and effects | Renderer, facts |
+| `src/game/systems/audio/*` | AudioEngine, synth voices, one-shots, music | GameEngine, loop params |
+| `src/game/save/SaveManager.ts` | Load, validate, migrate, write, reset | localStorage, GameEngine |
+| `src/game/assets/AssetLoader.ts`, `AssetManifest.ts` | Load, normalize, placeholder fallback, progress | GameEngine |
+
+Communication rules:
+
+- Modules inside `game/` may import types from `shared/` and constants from `config/`.
+- Systems do not import React or the DOM (except input, renderer, save storage, audio).
+- Gameplay systems communicate through typed facts on the `EventBus` and through direct
+  calls from the fixed update order. No module polls another module's private state.
+- Only `GameEngine` talks to the `GameBridge`.
+
+---
+
+## 23. Technical Risks and Open Questions
+
+| Risk / question | Notes | Decision point |
+| --- | --- | --- |
+| Three.js shader compile hitch on first frames | Mitigated with `renderer.compile` during loading; measure in Phase 2 | Phase 2 |
+| Material choice for road (Lambert vs Standard) | Decide by measurement in Phase 6 | Phase 6 |
+| Exact hand-over between Traffic and Police avoidance and the player's lane | Tune in Phase 5 | Phase 5 |
+| Touch steering: two buttons vs drag strip | Default two buttons; test feel in Phase 8; the `TouchSource` interface hides the choice | Phase 8 |
+| Music delivery format (OGG vs WebM/Opus vs MP3) | Safari support matters; pick after testing | Phase 6/7 |
+| Whether `renderer.compile` should include the player car only or all pooled visuals | Measure in Phase 6 | Phase 6 |

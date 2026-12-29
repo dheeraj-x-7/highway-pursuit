@@ -5,11 +5,13 @@ import type {
   GameSnapshot,
   GraphicsProfile,
   GraphicsProfileSetting,
+  HudSnapshot,
+  InputState,
   PerfSnapshot,
   TouchInputController,
   Volumes,
 } from '../shared/types';
-import { SIM } from './config/balance';
+import { BALANCE, SIM } from './config/balance';
 import {
   GRAPHICS_PROFILES,
   nextLowerProfile,
@@ -18,13 +20,17 @@ import {
 import { VISUAL } from './config/visuals';
 import { EventBus } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
-import { clamp } from './core/math';
+import { clamp, lerp, msToKmh } from './core/math';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { CameraRig, type CameraState } from './render/CameraRig';
 import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
 import { SkyDome } from './render/SkyDome';
+import { InputManager } from './systems/InputManager';
+import { createPlayerCarVisual } from './vehicles/VehicleFactory';
+import { PlayerVehicle } from './vehicles/PlayerVehicle';
+import type { VehicleVisual } from './vehicles/VehicleVisual';
 import { HighwayManager } from './world/HighwayManager';
 
 export function detectTouchDevice(): boolean {
@@ -50,6 +56,11 @@ export class GameEngine implements GameBridge {
   private readonly sky: SkyDome;
   private readonly lighting: Lighting;
   private readonly highway: HighwayManager;
+  private readonly player: PlayerVehicle;
+  private readonly playerVisual: VehicleVisual;
+  private readonly input: InputManager;
+  private readonly currentInput: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
+  private hudStepCounter = 0;
   private readonly adaptive: AdaptiveResolution;
   private readonly perfMonitor = new PerfMonitor();
   private readonly loop: GameLoop;
@@ -110,8 +121,17 @@ export class GameEngine implements GameBridge {
     this.scene.add(this.highway.group);
     this.highway.reset(0);
 
+    this.player = new PlayerVehicle();
+    this.playerVisual = createPlayerCarVisual().visual;
+    this.scene.add(this.playerVisual.root);
+
     this.adaptive = new AdaptiveResolution(config, this.isTouchDevice);
-    this.touchController = this.createTouchController();
+    this.input = new InputManager({
+      isTouchDevice: this.isTouchDevice,
+      onConfirm: () => this.handleConfirm(),
+    });
+    this.input.attach();
+    this.touchController = this.input.touchController;
     this.loop = new GameLoop({
       fixedUpdate: (dt) => this.fixedUpdate(dt),
       renderFrame: (alpha, frameDeltaMs) => this.renderFrame(alpha, frameDeltaMs),
@@ -140,7 +160,11 @@ export class GameEngine implements GameBridge {
   // ---------------------------------------------------------------------------
 
   startRun(): void {
-    this.rejectCommand('startRun');
+    if (this.snapshot.phase !== 'menu') {
+      this.rejectCommand('startRun');
+      return;
+    }
+    this.beginRun();
   }
 
   pause(): void {
@@ -152,11 +176,20 @@ export class GameEngine implements GameBridge {
   }
 
   restartRun(): void {
-    this.rejectCommand('restartRun');
+    if (this.snapshot.phase !== 'gameover') {
+      this.rejectCommand('restartRun');
+      return;
+    }
+    this.beginRun();
   }
 
   returnToMenu(): void {
-    this.rejectCommand('returnToMenu');
+    const phase = this.snapshot.phase;
+    if (phase !== 'playing' && phase !== 'paused' && phase !== 'gameover') {
+      this.rejectCommand('returnToMenu');
+      return;
+    }
+    this.enterMenu();
   }
 
   setGraphicsProfile(setting: GraphicsProfileSetting): void {
@@ -240,7 +273,9 @@ export class GameEngine implements GameBridge {
       if (win.__game === this) delete win.__game;
     }
 
+    this.input.dispose();
     this.touchController.clearAll();
+    this.playerVisual.dispose();
     this.highway.dispose();
     this.sky.dispose();
     this.lighting.dispose();
@@ -256,37 +291,150 @@ export class GameEngine implements GameBridge {
 
   private fixedUpdate(dt: number): void {
     const start = performance.now();
-    if (this.snapshot.phase === 'menu') {
-      // Idle menu: slowly scroll the highway to verify segment recycling.
+    const phase = this.snapshot.phase;
+    if (phase === 'menu') {
+      // Idle menu: the player car cruises while the highway scrolls under the idle camera.
       this.menuAnchor += 40 * dt;
       this.highway.update(this.menuAnchor);
+      this.simElapsed += dt;
+    } else if (phase === 'playing') {
+      this.stepPlaying(dt);
       this.simElapsed += dt;
     }
     this.perfMonitor.recordSim(performance.now() - start);
   }
 
-  private renderFrame(_alpha: number, frameDeltaMs: number): void {
+  private stepPlaying(dt: number): void {
+    const sampled = this.input.sample();
+    this.currentInput.steer = sampled.steer;
+    this.currentInput.throttle = sampled.throttle;
+    this.currentInput.brake = sampled.brake;
+    this.currentInput.nitro = sampled.nitro;
+
+    const result = this.player.step(dt, this.currentInput);
+    if (result.edgeSide !== 0) {
+      this.eventBus.emit('edgeScrape', {
+        side: result.edgeSide,
+        strength: clamp(this.player.body.speed / BALANCE.player.topSpeed, 0, 1),
+      });
+    }
+    if (result.nitroStarted) this.eventBus.emit('nitroToggle', { active: true });
+    if (result.nitroEnded) this.eventBus.emit('nitroToggle', { active: false });
+
+    this.highway.update(this.player.body.s);
+    this.hudStepCounter++;
+    if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
+      this.publish({ hud: this.buildHud() });
+    }
+  }
+
+  private buildHud(): HudSnapshot {
+    const body = this.player.body;
+    return {
+      speedKmh: Math.round(msToKmh(body.speed)),
+      distanceM: body.s,
+      score: 0,
+      combo: 1,
+      comboTimeRatio: 0,
+      nitro: Math.round(this.player.nitro * 10) / 10,
+      nitroActive: this.player.nitroActive,
+      damage: this.player.damage,
+      pursuitStage: 1,
+      activePolice: 0,
+      bestScore: this.snapshot.save.stats.bestScore,
+      popups: [],
+      countdown: null,
+    };
+  }
+
+  private beginRun(): void {
+    this.player.reset();
+    this.hudStepCounter = 0;
+    this.menuAnchor = 0;
+    this.highway.reset(0);
+    this.playerVisual.reset();
+    this.input.clearAll();
+    this.currentInput.steer = 0;
+    this.currentInput.throttle = 0;
+    this.currentInput.brake = 0;
+    this.currentInput.nitro = false;
+    this.publish({ phase: 'playing', hud: this.buildHud(), runSummary: null, notice: null });
+  }
+
+  private enterMenu(): void {
+    this.player.reset();
+    this.menuAnchor = 0;
+    this.highway.reset(0);
+    this.playerVisual.reset();
+    this.rig.snapToMenu();
+    this.input.clearAll();
+    this.currentInput.steer = 0;
+    this.currentInput.throttle = 0;
+    this.currentInput.brake = 0;
+    this.currentInput.nitro = false;
+    this.publish({ phase: 'menu', hud: null, runSummary: null, notice: null });
+  }
+
+  private handleConfirm(): void {
+    const phase = this.snapshot.phase;
+    if (phase === 'menu' || phase === 'gameover') this.beginRun();
+  }
+
+  private renderFrame(alpha: number, frameDeltaMs: number): void {
     if (this.disposed) return;
     const dtSec = clamp(frameDeltaMs / 1000, 0, SIM.MAX_FRAME_DELTA);
 
     if (this.snapshot.phase === 'loading') this.updateLoading(dtSec);
     const phase = this.snapshot.phase;
+    const reducedMotion = this.reducedMotionQuery.matches;
+    const inRun = phase !== 'loading' && phase !== 'menu';
+    const interpolatedX = lerp(this.player.body.prevX, this.player.body.x, alpha);
 
-    const cameraState: CameraState = {
-      mode: phase === 'loading' || phase === 'menu' ? 'menu' : 'chase',
-      playerX: 0,
-      speed: 0,
-      nitroActive: false,
-      gameOverBlend: 0,
-      reducedMotion: this.reducedMotionQuery.matches,
-    };
+    let cameraState: CameraState;
+    if (inRun) {
+      const active = phase === 'playing';
+      const visualSpeed = active ? this.player.body.speed : 0;
+      this.playerVisual.update(dtSec, alpha, this.player.body.prevX, this.player.body.x, {
+        speed: visualSpeed,
+        steer: active ? this.currentInput.steer : 0,
+        throttle: active ? this.currentInput.throttle : 0,
+        brake: active ? this.currentInput.brake : 0,
+        nitroActive: active && this.player.nitroActive,
+      });
+      cameraState = {
+        mode: phase === 'gameover' ? 'gameover' : 'chase',
+        playerX: interpolatedX,
+        speed: visualSpeed,
+        nitroActive: active && this.player.nitroActive,
+        gameOverBlend: 0,
+        reducedMotion,
+      };
+    } else {
+      const menuSpeed = phase === 'menu' ? 40 : 0;
+      this.playerVisual.update(dtSec, 1, 0, 0, {
+        speed: menuSpeed,
+        steer: 0,
+        throttle: 0,
+        brake: 0,
+        nitroActive: false,
+      });
+      cameraState = {
+        mode: 'menu',
+        playerX: 0,
+        speed: 0,
+        nitroActive: false,
+        gameOverBlend: 0,
+        reducedMotion,
+      };
+    }
+
     this.rig.update(dtSec, cameraState);
     this.sky.update(this.rig.camera.position);
     this.lighting.update(0);
 
     this.renderer.render(this.scene, this.rig.camera);
 
-    const adaptiveResult = this.adaptive.sample(frameDeltaMs, dtSec, phase === 'playing');
+    const adaptiveResult = this.adaptive.sample(frameDeltaMs, dtSec, inRun);
     if (adaptiveResult.scaleChanged) {
       this.renderer.setResolutionScale(this.adaptive.currentScale);
     }
@@ -434,16 +582,6 @@ export class GameEngine implements GameBridge {
     }
   }
 
-  private createTouchController(): TouchInputController {
-    const noop = (): void => undefined;
-    return {
-      setSteerLeft: noop,
-      setSteerRight: noop,
-      setBrake: noop,
-      setNitro: noop,
-      clearAll: noop,
-    };
-  }
 }
 
 export function createGame(container: HTMLElement): GameEngine {

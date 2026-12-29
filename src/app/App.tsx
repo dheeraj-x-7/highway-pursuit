@@ -23,9 +23,20 @@ function GameUI({ bridge }: { bridge: GameBridge }) {
               <span className="text-ui-text">Highway</span> <span className="text-accent">Pursuit</span>
             </h1>
             <p className="mt-2 text-xs text-ui-muted">
-              Rendering foundation ready. Menu interface comes in Phase 7.
+              Press ENTER to drive. W / S accelerate and brake, A / D steer, Shift for nitro.
             </p>
           </div>
+        </div>
+      )}
+
+      {snapshot.phase === 'playing' && snapshot.hud && (
+        <div className="pointer-events-none absolute top-4 left-4 z-10 rounded border border-ui-border bg-ui-panel/80 px-4 py-3 font-mono text-xs text-ui-text backdrop-blur-sm">
+          <div className="text-2xl font-bold tabular-nums">
+            {snapshot.hud.speedKmh} <span className="text-xs text-ui-muted">km/h</span>
+          </div>
+          <div>Nitro {Math.round(snapshot.hud.nitro)}%{snapshot.hud.nitroActive ? ' (BOOST)' : ''}</div>
+          <div>Distance {Math.round(snapshot.hud.distanceM)} m</div>
+          <div>Damage {Math.round(snapshot.hud.damage)}%</div>
         </div>
       )}
 

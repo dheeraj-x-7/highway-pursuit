@@ -117,8 +117,8 @@ export const CAMERA = {
   shakeAmount: 0.35,
   gameOverPullBack: 2.0,
   gameOverHeight: 0.5,
-  menuPosition: { x: 4.4, y: 1.65, z: 8.2 },
-  menuLookAt: { x: 0, y: 0.9, z: -6 },
+  menuPosition: { x: -3.4, y: 1.75, z: 8.0 },
+  menuLookAt: { x: 1.1, y: 0.75, z: -8 },
 } as const;
 
 export function resolveGraphicsProfile(

@@ -71,6 +71,19 @@ These are layout and input checks only; they are **not** a real-phone performanc
 Production build (`dist/`): 1.14 MB total (JS 942 KB / 254 KB gzip, CSS 44 KB / 8 KB gzip,
 fonts 188 KB, favicon and credits). No audio or texture downloads. Budget: ≤ 12 MB.
 
+## Production build and Lighthouse (Phase 9)
+
+Built with `npm run build` (`base: './'`, no source maps) and served from a subfolder
+(`http://127.0.0.1:4179/game/`) using the extracted portal zip.
+
+- Load to menu on this machine: 1.23 s. Fonts (`Chakra Petch`, `Inter`) loaded; no console
+  errors; no failed requests; no source maps in `dist/`.
+- Lighthouse 12.6.0 desktop preset on the local production URL: Performance **93**,
+  Accessibility **92**, Best Practices **100**, SEO **100**; FCP 1.2 s, LCP 1.3 s,
+  TBT 50 ms, CLS 0; contrast and button-name audits pass; no console errors.
+- Not measured here: public URL latency, Lighthouse on the deployed site, Firefox/Edge,
+  real phone browsers.
+
 ## Limits
 
 - **No physical Android phone was connected to this machine.** Real-device FPS, thermal

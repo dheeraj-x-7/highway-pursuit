@@ -51,6 +51,14 @@ Compress-Archive -Path dist/* -DestinationPath release/highway-pursuit-v1.0.0-po
 Portal description and credits text: [PORTAL_PACKAGE.md](PORTAL_PACKAGE.md).
 Release notes: [RELEASE_NOTES_V1.md](RELEASE_NOTES_V1.md).
 
+## Verified locally (2026-12-29)
+
+The portal zip was extracted and served from the `/game/` subfolder on a local static
+server. Results: load to menu 1.23 s, fonts and MIME types correct, no console errors or
+failed requests, full Play → pause → resume → game over → Retry loop passed, and save data
+persisted after reload. Lighthouse 12.6 desktop: Performance 93, Accessibility 92, Best
+Practices 100, SEO 100. The live GitHub Pages URL has not been published yet.
+
 ## Checklist after each deploy
 
 - Open the site at the public URL and confirm the menu loads without console errors or

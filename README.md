@@ -8,10 +8,11 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**Phase 8 — Mobile and performance optimization: complete. Phase 9 (hosting and portal preparation) is in progress.**
+**V1.0.0 is built and verified locally. Portal package is ready. Live GitHub Pages deployment is waiting for your approval.**
 
-The project is in active development. The playable V1 is built phase by phase according to
-`docs/DEVELOPMENT_ROADMAP.md`. Latest status is recorded at the end of this file.
+All phases 0–8 are complete. Phase 9 hosting and portal preparation is done except the
+live deploy, which needs approval and a repository Pages setting. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Setup
 
@@ -26,6 +27,33 @@ npm run lint      # ESLint
 npm test          # Vitest unit tests
 npm run format    # Prettier
 ```
+
+## Play locally and hosting
+
+```bash
+npm run build
+npm run preview   # serves the production build at http://localhost:4173
+```
+
+- Portal package: `release/highway-pursuit-v1.0.0-portal.zip` contains only `dist/`
+  contents with relative paths, so it runs from any folder or static host.
+- GitHub Pages: workflow at `.github/workflows/deploy.yml` is manual only
+  (`workflow_dispatch`). Deployment is not done yet; it needs your approval and
+  **Settings → Pages → Source: GitHub Actions** in the repository. Steps are in
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- Live URL: not published yet.
+
+## V1 verification (Phase 9, local production build)
+
+- `npm run build`, `npm run lint` and `npm test` pass (13 test files, 82 tests).
+- `dist/`: 1.2 MB total, no source maps, relative asset and font paths.
+- Portal zip extracted and served from a subfolder (`/game/`): load to menu 1.23 s, fonts
+  loaded, no console errors, no failed requests; full loop passed (Play → countdown 3 →
+  run → pause → resume countdown 1 → Busted at 722 m → Retry countdown 3 → Quit), and
+  best score and Pursuit Points persisted after reload.
+- Lighthouse 12.6 desktop (local production URL): Performance 93, Accessibility 92, Best
+  Practices 100, SEO 100; FCP 1.2 s, LCP 1.3 s, TBT 50 ms, CLS 0.
+- Not yet verified: public deployed URL, Firefox, Edge, and a real Android phone.
 
 ## Planned technology
 
@@ -151,7 +179,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | 6 | Visual assets and effects | Complete |
 | 7 | Game systems and interface | Complete |
 | 8 | Mobile and performance optimization | Complete |
-| 9 | Hosting and portal preparation | In progress |
+| 9 | Hosting and portal preparation | Ready (live deploy needs approval) |
 
 ## Open questions
 

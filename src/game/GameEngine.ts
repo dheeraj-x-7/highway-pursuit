@@ -18,9 +18,9 @@ import {
   resolveGraphicsProfile,
 } from './config/graphicsProfiles';
 import { VISUAL } from './config/visuals';
-import { EventBus } from './core/EventBus';
+import { EventBus, type GameplayEvents } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
-import { clamp, lerp, msToKmh } from './core/math';
+import { approachExp, clamp, lerp, msToKmh } from './core/math';
 import { Rng, seedFromNow } from './core/Rng';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { CameraRig, type CameraState } from './render/CameraRig';
@@ -28,8 +28,15 @@ import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
 import { SkyDome } from './render/SkyDome';
+import { CollisionSystem } from './systems/CollisionSystem';
 import { DifficultyDirector } from './systems/DifficultyDirector';
 import { InputManager } from './systems/InputManager';
+import {
+  PoliceSystem,
+  type PlayerView,
+  type PoliceDebugInfo,
+} from './systems/PoliceSystem';
+import { ScoreSystem } from './systems/ScoreSystem';
 import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
 import { createPlayerCarVisual } from './vehicles/VehicleFactory';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
@@ -60,8 +67,22 @@ export class GameEngine implements GameBridge {
   private readonly lighting: Lighting;
   private readonly highway: HighwayManager;
   private readonly traffic: TrafficSystem;
+  private readonly police: PoliceSystem;
+  private readonly collisions: CollisionSystem;
+  private readonly score: ScoreSystem;
   private readonly director = new DifficultyDirector();
   private readonly player: PlayerVehicle;
+  private readonly playerView: PlayerView = {
+    s: 0,
+    x: 0,
+    speed: 0,
+    nitroActive: false,
+    halfW: BALANCE.player.width / 2,
+    halfL: BALANCE.player.length / 2,
+  };
+  private ending = false;
+  private slowMoTimer = 0;
+  private gameOverBlend = 0;
   private readonly playerVisual: VehicleVisual;
   private readonly input: InputManager;
   private readonly currentInput: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
@@ -131,6 +152,17 @@ export class GameEngine implements GameBridge {
     this.player = new PlayerVehicle();
     this.playerVisual = createPlayerCarVisual().visual;
     this.scene.add(this.playerVisual.root);
+    this.police = new PoliceSystem(new Rng(seedFromNow()), this.eventBus, config);
+    this.scene.add(this.police.group);
+    this.collisions = new CollisionSystem(
+      this.eventBus,
+      new Rng(seedFromNow()),
+      this.traffic,
+      this.police,
+    );
+    this.score = new ScoreSystem(this.player);
+    this.eventBus.on('playerHit', this.handlePlayerHitEvent);
+    this.eventBus.on('policeDisabled', this.handlePoliceDisabledEvent);
 
     this.adaptive = new AdaptiveResolution(config, this.isTouchDevice);
     this.input = new InputManager({
@@ -274,6 +306,63 @@ export class GameEngine implements GameBridge {
     return this.traffic.getDebugInfo();
   }
 
+  /** Developer-only police spawn counters, read by the Phase 5 debug checks. */
+  getPoliceDebug(): PoliceDebugInfo {
+    return this.police.getDebugInfo();
+  }
+
+  /** Developer-only state dump for scripted browser checks (near misses, police states). */
+  getDebugState(): {
+    player: { x: number; s: number; speed: number; nitro: number; nitroActive: boolean; damage: number };
+    traffic: Array<{
+      active: boolean;
+      lane: number;
+      x: number;
+      s: number;
+      speed: number;
+      contacted: boolean;
+      counted: boolean;
+    }>;
+    police: Array<{
+      index: number;
+      active: boolean;
+      collidable: boolean;
+      state: string;
+      x: number;
+      s: number;
+      speed: number;
+    }>;
+  } {
+    return {
+      player: {
+        x: this.player.body.x,
+        s: this.player.body.s,
+        speed: this.player.body.speed,
+        nitro: this.player.nitro,
+        nitroActive: this.player.nitroActive,
+        damage: this.player.damage,
+      },
+      traffic: this.traffic.views.map((v) => ({
+        active: v.active,
+        lane: v.lane,
+        x: v.x,
+        s: v.s,
+        speed: v.speed,
+        contacted: v.contacted,
+        counted: v.counted,
+      })),
+      police: this.police.views.map((v) => ({
+        index: v.index,
+        active: v.active,
+        collidable: v.collidable,
+        state: v.state,
+        x: v.x,
+        s: v.s,
+        speed: v.speed,
+      })),
+    };
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -287,6 +376,7 @@ export class GameEngine implements GameBridge {
 
     this.input.dispose();
     this.touchController.clearAll();
+    this.police.dispose();
     this.traffic.dispose();
     this.playerVisual.dispose();
     this.highway.dispose();
@@ -318,57 +408,128 @@ export class GameEngine implements GameBridge {
   }
 
   private stepPlaying(dt: number): void {
-    const sampled = this.input.sample();
-    this.currentInput.steer = sampled.steer;
-    this.currentInput.throttle = sampled.throttle;
-    this.currentInput.brake = sampled.brake;
-    this.currentInput.nitro = sampled.nitro;
+    const wasEnding = this.ending;
+    const simDt = wasEnding ? dt * BALANCE.run.slowMotionSpeed : dt;
+    if (wasEnding) {
+      this.currentInput.steer = 0;
+      this.currentInput.throttle = 0;
+      this.currentInput.brake = 0;
+      this.currentInput.nitro = false;
+    } else {
+      const sampled = this.input.sample();
+      this.currentInput.steer = sampled.steer;
+      this.currentInput.throttle = sampled.throttle;
+      this.currentInput.brake = sampled.brake;
+      this.currentInput.nitro = sampled.nitro;
+    }
 
-    const result = this.player.step(dt, this.currentInput);
+    const body = this.player.body;
+    const previousPlayerS = body.s;
+    const result = this.player.step(simDt, this.currentInput);
     if (result.edgeSide !== 0) {
       this.eventBus.emit('edgeScrape', {
         side: result.edgeSide,
-        strength: clamp(this.player.body.speed / BALANCE.player.topSpeed, 0, 1),
+        strength: clamp(body.speed / BALANCE.player.topSpeed, 0, 1),
       });
     }
     if (result.nitroStarted) this.eventBus.emit('nitroToggle', { active: true });
     if (result.nitroEnded) this.eventBus.emit('nitroToggle', { active: false });
 
     const profile = GRAPHICS_PROFILES[this.effectiveProfile];
-    const target = this.director.step(this.player.body.s, profile.maxTraffic);
-    this.traffic.step(dt, this.player.body.s, target);
-    this.highway.update(this.player.body.s);
+    const targets = this.director.step(simDt, body.s, profile.maxTraffic, profile.maxPolice);
+    this.traffic.step(simDt, body.s, targets.trafficTarget);
+    this.playerView.s = body.s;
+    this.playerView.x = body.x;
+    this.playerView.speed = body.speed;
+    this.playerView.nitroActive = this.player.nitroActive;
+    this.police.step(simDt, this.playerView, this.traffic.views, targets.policeTarget);
+    this.collisions.step(this.player);
+    if (!wasEnding) {
+      this.traffic.collectNearMisses(
+        previousPlayerS,
+        body.s,
+        body.x,
+        BALANCE.player.width / 2,
+        body.speed,
+        this.handleNearMiss,
+      );
+    }
+    this.score.update(simDt, body.s, this.player);
+    this.highway.update(body.s);
     this.hudStepCounter++;
     if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
       this.publish({ hud: this.buildHud() });
     }
+
+    if (wasEnding) {
+      this.slowMoTimer -= dt;
+      if (this.slowMoTimer <= 0) this.finalizeRun();
+    } else if (this.player.damage <= 0) {
+      this.ending = true;
+      this.slowMoTimer = BALANCE.run.slowMotionSeconds;
+      this.input.clearAll();
+      this.eventBus.emit('runEnded', {});
+    }
   }
+
+  private finalizeRun(): void {
+    this.ending = false;
+    this.slowMoTimer = 0;
+    this.input.clearAll();
+    const summary = this.score.buildSummary(this.snapshot.save.stats.bestScore);
+    this.publish({
+      phase: 'gameover',
+      runSummary: summary,
+      hud: this.buildHud(),
+      notice: null,
+    });
+  }
+
+  private readonly handleNearMiss = (side: -1 | 1, x: number, z: number): void => {
+    this.score.handleNearMiss();
+    this.eventBus.emit('nearMiss', { side, x, z });
+  };
+
+  private readonly handlePlayerHitEvent = (event: GameplayEvents['playerHit']): void => {
+    this.score.handlePlayerHit(event.kind, event.damaged);
+    if (event.strength > 0.2) this.rig.shake(event.strength * 0.8);
+  };
+
+  private readonly handlePoliceDisabledEvent = (event: GameplayEvents['policeDisabled']): void => {
+    this.score.handlePoliceDisabled();
+    this.eventBus.emit('takedown', { x: event.x, z: event.z });
+  };
 
   private buildHud(): HudSnapshot {
     const body = this.player.body;
     return {
       speedKmh: Math.round(msToKmh(body.speed)),
       distanceM: body.s,
-      score: 0,
-      combo: 1,
-      comboTimeRatio: 0,
+      score: Math.floor(this.score.score),
+      combo: this.score.combo,
+      comboTimeRatio: this.score.comboTimerRatio,
       nitro: Math.round(this.player.nitro * 10) / 10,
       nitroActive: this.player.nitroActive,
       damage: this.player.damage,
-      pursuitStage: 1,
-      activePolice: 0,
+      pursuitStage: this.director.stage,
+      activePolice: this.police.activeCount,
       bestScore: this.snapshot.save.stats.bestScore,
-      popups: [],
+      popups: this.score.activePopups(),
       countdown: null,
     };
   }
 
-  private beginRun(): void {
-    this.player.reset();
+  private resetRunState(): void {
+    this.ending = false;
+    this.slowMoTimer = 0;
+    this.gameOverBlend = 0;
     this.hudStepCounter = 0;
     this.menuAnchor = 0;
     this.director.reset();
     this.traffic.reset();
+    this.police.reset();
+    this.collisions.reset();
+    this.score.reset();
     this.highway.reset(0);
     this.playerVisual.reset();
     this.input.clearAll();
@@ -376,22 +537,18 @@ export class GameEngine implements GameBridge {
     this.currentInput.throttle = 0;
     this.currentInput.brake = 0;
     this.currentInput.nitro = false;
+  }
+
+  private beginRun(): void {
+    this.player.reset();
+    this.resetRunState();
     this.publish({ phase: 'playing', hud: this.buildHud(), runSummary: null, notice: null });
   }
 
   private enterMenu(): void {
     this.player.reset();
-    this.menuAnchor = 0;
-    this.director.reset();
-    this.traffic.reset();
-    this.highway.reset(0);
-    this.playerVisual.reset();
+    this.resetRunState();
     this.rig.snapToMenu();
-    this.input.clearAll();
-    this.currentInput.steer = 0;
-    this.currentInput.throttle = 0;
-    this.currentInput.brake = 0;
-    this.currentInput.nitro = false;
     this.publish({ phase: 'menu', hud: null, runSummary: null, notice: null });
   }
 
@@ -414,6 +571,12 @@ export class GameEngine implements GameBridge {
     if (inRun) {
       const active = phase === 'playing';
       const visualSpeed = active ? this.player.body.speed : 0;
+      this.gameOverBlend = approachExp(
+        this.gameOverBlend,
+        phase === 'gameover' ? 1 : 0,
+        dtSec,
+        0.25,
+      );
       this.playerVisual.update(dtSec, alpha, this.player.body.prevX, this.player.body.x, {
         speed: visualSpeed,
         steer: active ? this.currentInput.steer : 0,
@@ -422,12 +585,13 @@ export class GameEngine implements GameBridge {
         nitroActive: active && this.player.nitroActive,
       });
       this.traffic.render(alpha, this.player.body.s);
+      this.police.render(alpha, this.player.body.s, dtSec);
       cameraState = {
         mode: phase === 'gameover' ? 'gameover' : 'chase',
         playerX: interpolatedX,
         speed: visualSpeed,
         nitroActive: active && this.player.nitroActive,
-        gameOverBlend: 0,
+        gameOverBlend: this.gameOverBlend,
         reducedMotion,
       };
     } else {
@@ -510,7 +674,7 @@ export class GameEngine implements GameBridge {
       triangles: info.render.triangles,
       geometries: info.memory.geometries,
       activeTraffic: this.traffic.activeCount,
-      activePolice: 0,
+      activePolice: this.police.activeCount,
       activeParticles: 0,
       qualityStep: this.autoQualityStep,
       profile: this.effectiveProfile,
@@ -531,6 +695,7 @@ export class GameEngine implements GameBridge {
     this.lighting.applyProfile(config);
     this.highway.applyProfile(config);
     this.traffic.applyProfile(config);
+    this.police.applyProfile(config);
     this.adaptive.reset(config);
 
     // Shadow type / enable changes require materials to recompile.

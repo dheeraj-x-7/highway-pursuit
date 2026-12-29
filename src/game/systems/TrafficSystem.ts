@@ -10,6 +10,7 @@ import {
   type TrafficVisualHandle,
   type TrafficVisualKit,
 } from '../vehicles/TrafficFactory';
+import { nearMissSide } from './NearMissRules';
 import {
   canSpawnTraffic,
   fitSpeedInLane,
@@ -17,6 +18,21 @@ import {
   type TrafficRuleVehicle,
   type TrafficSpawnCandidate,
 } from './TrafficRules';
+
+/** Contact-facing traffic data used by collisions, near misses and police avoidance. */
+export interface TrafficContactView {
+  readonly index: number;
+  active: boolean;
+  lane: number;
+  x: number;
+  s: number;
+  prevS: number;
+  speed: number;
+  readonly halfW: number;
+  readonly halfL: number;
+  contacted: boolean;
+  counted: boolean;
+}
 
 interface TrafficSlot {
   type: TrafficType;
@@ -29,6 +45,7 @@ interface TrafficSlot {
   x: number;
   handle: TrafficVisualHandle;
   rule: TrafficRuleVehicle;
+  view: TrafficContactView;
 }
 
 const POOL_LAYOUT: ReadonlyArray<{ type: TrafficType; count: number }> = [
@@ -54,6 +71,7 @@ export interface TrafficDebugInfo {
  */
 export class TrafficSystem {
   readonly group = new THREE.Group();
+  readonly views: TrafficContactView[] = [];
   private readonly kit: TrafficVisualKit;
   private readonly slots: TrafficSlot[] = [];
   private readonly rng: Rng;
@@ -77,6 +95,20 @@ export class TrafficSystem {
       for (let i = 0; i < entry.count; i++) {
         const handle = createTrafficVisual(this.kit, entry.type);
         this.group.add(handle.visual.root);
+        const view: TrafficContactView = {
+          index: this.slots.length,
+          active: false,
+          lane: 1,
+          x: 0,
+          s: 0,
+          prevS: 0,
+          speed: 0,
+          halfW: size.width / 2,
+          halfL: size.length / 2,
+          contacted: false,
+          counted: false,
+        };
+        this.views.push(view);
         this.slots.push({
           type: entry.type,
           active: false,
@@ -88,6 +120,7 @@ export class TrafficSystem {
           x: 0,
           handle,
           rule: { lane: 1, s: 0, speed: 0, length: size.length },
+          view,
         });
       }
     }
@@ -106,7 +139,11 @@ export class TrafficSystem {
   }
 
   reset(): void {
-    for (const slot of this.slots) this.deactivate(slot);
+    for (const slot of this.slots) {
+      this.deactivate(slot);
+      slot.view.contacted = false;
+      slot.view.counted = false;
+    }
     this.active = 0;
     this.spawnTimer = 0;
     this.debugChecks = 0;
@@ -123,6 +160,9 @@ export class TrafficSystem {
       slot.s += slot.speed * dt;
       if (slot.s < playerS - t.despawnBehind || slot.s > playerS + t.despawnAhead) {
         this.deactivate(slot);
+      } else {
+        slot.view.prevS = slot.prevS;
+        slot.view.s = slot.s;
       }
     }
     this.spawnTimer -= dt;
@@ -130,6 +170,38 @@ export class TrafficSystem {
     if (this.active < effectiveTarget && this.spawnTimer <= 0) {
       this.spawnTimer = t.spawnInterval;
       this.trySpawn(playerS);
+    }
+  }
+
+  /**
+   * Detects near-miss passes for this step and calls `onNearMiss` once per vehicle.
+   * `previousPlayerS` must be the player's track position before this step's movement.
+   */
+  collectNearMisses(
+    previousPlayerS: number,
+    playerS: number,
+    playerX: number,
+    playerHalfW: number,
+    playerSpeed: number,
+    onNearMiss: (side: -1 | 1, x: number, z: number) => void,
+  ): void {
+    for (const slot of this.slots) {
+      const view = slot.view;
+      if (!view.active || view.counted || view.contacted) continue;
+      const lateralGap = Math.abs(playerX - view.x) - (playerHalfW + view.halfW);
+      const closingKmh = (playerSpeed - slot.speed) * 3.6;
+      const side = nearMissSide(
+        previousPlayerS - view.prevS,
+        playerS - view.s,
+        lateralGap,
+        closingKmh,
+        view.contacted,
+        view.x,
+        playerX,
+      );
+      if (side === 0) continue;
+      view.counted = true;
+      onNearMiss(side, view.x, -(view.s - playerS));
     }
   }
 
@@ -167,6 +239,7 @@ export class TrafficSystem {
   private deactivate(slot: TrafficSlot): void {
     if (!slot.active) return;
     slot.active = false;
+    slot.view.active = false;
     slot.handle.visual.root.visible = false;
     this.active--;
   }
@@ -246,6 +319,14 @@ export class TrafficSystem {
       slot.handle.visual.root.visible = true;
       slot.handle.visual.root.position.set(slot.x, 0, -(s - playerS));
       this.active++;
+      slot.view.active = true;
+      slot.view.lane = lane;
+      slot.view.x = slot.x;
+      slot.view.s = s;
+      slot.view.prevS = s;
+      slot.view.speed = speed;
+      slot.view.contacted = false;
+      slot.view.counted = false;
       if (s - playerS < t.spawnMinAhead) this.debugSpawnViolations++;
       return;
     }

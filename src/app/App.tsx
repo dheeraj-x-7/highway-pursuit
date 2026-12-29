@@ -37,6 +37,62 @@ function GameUI({ bridge }: { bridge: GameBridge }) {
           <div>Nitro {Math.round(snapshot.hud.nitro)}%{snapshot.hud.nitroActive ? ' (BOOST)' : ''}</div>
           <div>Distance {Math.round(snapshot.hud.distanceM)} m</div>
           <div>Damage {Math.round(snapshot.hud.damage)}%</div>
+          <div>Score {snapshot.hud.score}</div>
+          <div>
+            Combo x{snapshot.hud.combo.toFixed(2)} · Stage {snapshot.hud.pursuitStage} · Police{' '}
+            {snapshot.hud.activePolice}
+          </div>
+          {snapshot.hud.popups.map((popup) => (
+            <div key={popup.id} className="mt-1 text-accent">
+              {popup.text}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {snapshot.phase === 'gameover' && snapshot.runSummary && (
+        <div className="absolute inset-0 z-30 grid place-items-center bg-ui-bg/70 p-6">
+          <div className="hp-cut w-full max-w-md border border-ui-border bg-ui-panel p-6 text-center">
+            <p className="text-[11px] font-semibold tracking-[0.3em] text-danger uppercase">
+              Vehicle disabled
+            </p>
+            <h2 className="mt-1 font-display text-4xl font-bold tracking-wide uppercase">Busted</h2>
+            <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-1 text-left text-sm">
+              <dt className="text-ui-muted">Distance</dt>
+              <dd className="text-right tabular-nums">{snapshot.runSummary.distanceM} m</dd>
+              <dt className="text-ui-muted">Score</dt>
+              <dd className="text-right tabular-nums">{snapshot.runSummary.score}</dd>
+              <dt className="text-ui-muted">Best Score</dt>
+              <dd className="text-right tabular-nums">
+                {snapshot.runSummary.bestScore}
+                {snapshot.runSummary.newBest && <span className="ml-1 text-accent">New Best!</span>}
+              </dd>
+              <dt className="text-ui-muted">Max Combo</dt>
+              <dd className="text-right tabular-nums">x{snapshot.runSummary.maxCombo.toFixed(2)}</dd>
+              <dt className="text-ui-muted">Near Misses</dt>
+              <dd className="text-right tabular-nums">{snapshot.runSummary.nearMisses}</dd>
+              <dt className="text-ui-muted">Takedowns</dt>
+              <dd className="text-right tabular-nums">{snapshot.runSummary.takedowns}</dd>
+              <dt className="text-ui-muted">Pursuit Points</dt>
+              <dd className="text-right tabular-nums">{snapshot.runSummary.pursuitPointsEarned}</dd>
+            </dl>
+            <div className="mt-6 flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => bridge.restartRun()}
+                className="bg-accent px-6 py-2.5 font-display text-sm font-bold tracking-[0.12em] text-ui-bg uppercase"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => bridge.returnToMenu()}
+                className="border border-ui-border px-6 py-2.5 font-display text-sm font-bold tracking-[0.12em] uppercase"
+              >
+                Main Menu
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

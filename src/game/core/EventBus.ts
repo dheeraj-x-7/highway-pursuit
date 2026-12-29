@@ -1,6 +1,12 @@
 /** Gameplay facts emitted inside the engine and consumed by score, audio and effects. */
 export interface GameplayEvents {
-  playerHit: { kind: 'traffic' | 'police' | 'nitroRam'; strength: number; x: number; z: number };
+  playerHit: {
+    kind: 'traffic' | 'police' | 'nitroRam';
+    strength: number;
+    x: number;
+    z: number;
+    damaged: boolean;
+  };
   collisionSparks: { x: number; z: number; count: number; strength: number };
   nearMiss: { side: -1 | 1; x: number; z: number };
   takedown: { x: number; z: number };

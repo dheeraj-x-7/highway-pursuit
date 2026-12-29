@@ -81,8 +81,9 @@ Built with `npm run build` (`base: './'`, no source maps) and served from a subf
 - Lighthouse 12.6.0 desktop preset on the local production URL: Performance **93**,
   Accessibility **92**, Best Practices **100**, SEO **100**; FCP 1.2 s, LCP 1.3 s,
   TBT 50 ms, CLS 0; contrast and button-name audits pass; no console errors.
-- Not measured here: public URL latency, Lighthouse on the deployed site, Firefox/Edge,
-  real phone browsers.
+- Live GitHub Pages site (headless Chrome, 1366×768): menu ready in 5.6–10.2 s across
+  cold loads, all assets 200, no console errors. Lighthouse on the public URL was not run.
+- Not measured here: Lighthouse on the deployed site, Firefox/Edge, real phone browsers.
 
 ## Limits
 

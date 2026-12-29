@@ -8,11 +8,11 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**V1.0.0 is built and verified locally. Portal package is ready. Live GitHub Pages deployment is waiting for your approval.**
+**V1.0.0 is live: https://dheeraj-x-7.github.io/highway-pursuit/**
 
-All phases 0–8 are complete. Phase 9 hosting and portal preparation is done except the
-live deploy, which needs approval and a repository Pages setting. See
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+All phases 0–9 are complete. The repository is public (GitHub Pages on the free plan
+needs a public repository), the deploy workflow run 52458136825 passed, and the release
+tag `v1.0.0` is pushed. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Setup
 
@@ -37,11 +37,11 @@ npm run preview   # serves the production build at http://localhost:4173
 
 - Portal package: `release/highway-pursuit-v1.0.0-portal.zip` contains only `dist/`
   contents with relative paths, so it runs from any folder or static host.
-- GitHub Pages: workflow at `.github/workflows/deploy.yml` is manual only
-  (`workflow_dispatch`). Deployment is not done yet; it needs your approval and
-  **Settings → Pages → Source: GitHub Actions** in the repository. Steps are in
-  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
-- Live URL: not published yet.
+- GitHub Pages: live at https://dheeraj-x-7.github.io/highway-pursuit/. The workflow at
+  `.github/workflows/deploy.yml` is manual only (`workflow_dispatch`), so a push never
+  deploys. Re-run it from **Actions → Deploy to GitHub Pages → Run workflow**. Steps are
+  in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- Release tag: `v1.0.0` (annotated, points to `09e9d73`).
 
 ## V1 verification (Phase 9, local production build)
 
@@ -53,7 +53,12 @@ npm run preview   # serves the production build at http://localhost:4173
   best score and Pursuit Points persisted after reload.
 - Lighthouse 12.6 desktop (local production URL): Performance 93, Accessibility 92, Best
   Practices 100, SEO 100; FCP 1.2 s, LCP 1.3 s, TBT 50 ms, CLS 0.
-- Not yet verified: public deployed URL, Firefox, Edge, and a real Android phone.
+- Live site (headless Chrome, 2026-12-29): menu loaded with fonts and `v1.0.0`, no
+  console errors, no failed requests, no 4xx/5xx responses; full loop passed (Play →
+  countdown 3 → run → pause (distance frozen) → Resume countdown 1 → Busted 626 m → Retry
+  countdown 3 → pause → Quit → Main Menu), then Busted 1.2 km / 1,386 on a second run;
+  menu stats and `highway-pursuit:save` stayed the same after reload.
+- Not yet verified: Firefox, Edge, and a real Android phone.
 
 ## Planned technology
 
@@ -179,7 +184,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | 6 | Visual assets and effects | Complete |
 | 7 | Game systems and interface | Complete |
 | 8 | Mobile and performance optimization | Complete |
-| 9 | Hosting and portal preparation | Ready (live deploy needs approval) |
+| 9 | Hosting and portal preparation | Complete (live on GitHub Pages) |
 
 ## Open questions
 

@@ -1,87 +1,70 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BALANCE } from '../config/balance';
-import { VISUAL } from '../config/visuals';
+import { createHighwayKit, disposeHighwayKit, type HighwayKit } from './SceneryFactory';
 
-export interface HighwayKit {
-  roadGeometry: THREE.BufferGeometry;
-  barrierGeometry: THREE.BufferGeometry;
-  groundGeometry: THREE.BufferGeometry;
-  roadMaterial: THREE.Material;
-  barrierMaterial: THREE.Material;
-  groundMaterial: THREE.Material;
-}
-
-export function createHighwayKit(): HighwayKit {
-  const road = BALANCE.road;
-  const roadWidth = road.asphaltWidth + road.shoulderWidth * 2;
-  const length = road.segmentLength;
-
-  const roadGeometry = new THREE.BoxGeometry(roadWidth, 0.25, length);
-  roadGeometry.translate(0, -0.125, -length / 2);
-
-  const barrierX = roadWidth / 2 + 0.22;
-  const left = new THREE.BoxGeometry(0.45, 0.9, length);
-  left.translate(-barrierX, 0.45, -length / 2);
-  const right = new THREE.BoxGeometry(0.4, 0.78, length);
-  right.translate(barrierX, 0.39, -length / 2);
-  const barrierGeometry = mergeGeometries([left, right], false);
-  left.dispose();
-  right.dispose();
-  if (!barrierGeometry) throw new Error('Could not build barrier geometry');
-
-  const groundGeometry = new THREE.PlaneGeometry(700, 900);
-  groundGeometry.rotateX(-Math.PI / 2);
-  groundGeometry.translate(0, -0.28, -220);
-
-  const roadMaterial = new THREE.MeshStandardMaterial({
-    color: VISUAL.asphalt,
-    roughness: 0.96,
-    metalness: 0,
-  });
-  const barrierMaterial = new THREE.MeshStandardMaterial({
-    color: VISUAL.concreteBarrier,
-    roughness: 0.9,
-    metalness: 0.05,
-  });
-  const groundMaterial = new THREE.MeshStandardMaterial({
-    color: VISUAL.dryGrass,
-    roughness: 1,
-    metalness: 0,
-  });
-
-  return {
-    roadGeometry,
-    barrierGeometry,
-    groundGeometry,
-    roadMaterial,
-    barrierMaterial,
-    groundMaterial,
-  };
-}
+export { createHighwayKit, type HighwayKit };
 
 /** One 100 m highway segment. Geometry spans local z = 0 (near) to z = -100 (far). */
 export class HighwaySegment {
   readonly group = new THREE.Group();
+  private readonly kit: HighwayKit;
   private readonly roadMesh: THREE.Mesh;
-  private readonly barrierMesh: THREE.Mesh;
+  private readonly paintMesh: THREE.Mesh;
+  private readonly structureMesh: THREE.Mesh;
+  private readonly emissiveMesh: THREE.Mesh;
+  private readonly propsMesh: THREE.Mesh;
+  private readonly farMesh: THREE.Mesh;
+  private variant = 0;
+  private denseScenery = true;
 
   constructor(kit: HighwayKit) {
+    this.kit = kit;
     this.roadMesh = new THREE.Mesh(kit.roadGeometry, kit.roadMaterial);
     this.roadMesh.receiveShadow = true;
-    this.barrierMesh = new THREE.Mesh(kit.barrierGeometry, kit.barrierMaterial);
-    this.barrierMesh.receiveShadow = true;
-    this.group.add(this.roadMesh);
-    this.group.add(this.barrierMesh);
+    this.paintMesh = new THREE.Mesh(kit.paintGeometry, kit.paintMaterial);
+    this.structureMesh = new THREE.Mesh(kit.structuresGeometry, kit.structureMaterial);
+    this.structureMesh.castShadow = true;
+    this.structureMesh.receiveShadow = true;
+    this.emissiveMesh = new THREE.Mesh(kit.emissiveGeometry, kit.emissiveMaterial);
+    this.propsMesh = new THREE.Mesh(kit.propVariants[0], kit.structureMaterial);
+    this.propsMesh.castShadow = true;
+    this.farMesh = new THREE.Mesh(kit.farVariants[0], kit.farMaterial);
+    this.group.add(
+      this.roadMesh,
+      this.paintMesh,
+      this.structureMesh,
+      this.emissiveMesh,
+      this.propsMesh,
+      this.farMesh,
+    );
+  }
+
+  /** Selects the scenery variant for this segment index (recycles without new meshes). */
+  setIndex(index: number): void {
+    const count = this.kit.propVariants.length;
+    this.variant = ((index % count) + count) % count;
+    this.applyVariant();
+  }
+
+  setDensity(sceneryDensity: number, farTrees: boolean): void {
+    this.denseScenery = sceneryDensity >= 1;
+    this.farMesh.visible = farTrees;
+    this.applyVariant();
   }
 
   place(segmentZ: number): void {
     this.group.position.z = segmentZ;
-    this.group.updateMatrix();
   }
 
   dispose(): void {
     this.group.removeFromParent();
     this.group.clear();
   }
+
+  private applyVariant(): void {
+    const variants = this.denseScenery ? this.kit.propVariants : this.kit.sparseVariants;
+    this.propsMesh.geometry = variants[this.variant];
+    this.farMesh.geometry = this.kit.farVariants[this.variant];
+  }
 }
+
+export { disposeHighwayKit };

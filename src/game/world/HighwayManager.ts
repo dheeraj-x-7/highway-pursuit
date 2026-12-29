@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import type { GraphicsProfileConfig } from '../config/graphicsProfiles';
 import { BALANCE } from '../config/balance';
-import { createHighwayKit, HighwaySegment, type HighwayKit } from './HighwaySegment';
+import {
+  createHighwayKit,
+  disposeHighwayKit,
+  HighwaySegment,
+  type HighwayKit,
+} from './HighwaySegment';
 import {
   initialSegmentIndices,
   recycleIndex,
@@ -18,7 +23,7 @@ export class HighwayManager {
   private readonly groundMesh: THREE.Mesh;
   private maxIndex = 0;
 
-  constructor(_config: GraphicsProfileConfig) {
+  constructor(config: GraphicsProfileConfig) {
     this.group.name = 'highway';
     this.kit = createHighwayKit();
     this.groundMesh = new THREE.Mesh(this.kit.groundGeometry, this.kit.groundMaterial);
@@ -31,6 +36,7 @@ export class HighwayManager {
       this.segments.push(segment);
       this.group.add(segment.group);
     }
+    this.applyProfile(config);
     this.reset(0);
   }
 
@@ -42,6 +48,7 @@ export class HighwayManager {
     const indices = initialSegmentIndices(anchorS);
     for (let i = 0; i < this.segments.length; i++) {
       this.indices[i] = indices[i];
+      this.segments[i].setIndex(indices[i]);
       this.segments[i].place(segmentStartZ(indices[i], anchorS));
     }
     this.maxIndex = indices[indices.length - 1];
@@ -53,26 +60,24 @@ export class HighwayManager {
       if (next !== null) {
         this.indices[i] = next;
         this.maxIndex = next;
+        this.segments[i].setIndex(next);
       }
       // Every segment scrolls with the anchor; only recycled segments change index.
       this.segments[i].place(segmentStartZ(this.indices[i], anchorS));
     }
   }
 
-  applyProfile(_config: GraphicsProfileConfig): void {
-    // Scenery density is applied by the full segment kit; the base road slab is shared.
+  applyProfile(config: GraphicsProfileConfig): void {
+    for (const segment of this.segments) {
+      segment.setDensity(config.sceneryDensity, config.farTrees);
+    }
   }
 
   dispose(): void {
     for (const segment of this.segments) segment.dispose();
     this.segments.length = 0;
     this.groundMesh.removeFromParent();
-    this.kit.roadGeometry.dispose();
-    this.kit.barrierGeometry.dispose();
-    this.kit.groundGeometry.dispose();
-    this.kit.roadMaterial.dispose();
-    this.kit.barrierMaterial.dispose();
-    this.kit.groundMaterial.dispose();
+    disposeHighwayKit(this.kit);
     this.group.removeFromParent();
     this.group.clear();
   }

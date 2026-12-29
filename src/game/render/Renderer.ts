@@ -51,9 +51,8 @@ export class Renderer {
     this.webgl.toneMappingExposure = 1.04;
     this.webgl.autoClear = true;
     this.webgl.shadowMap.enabled = initialConfig.shadows;
-    this.webgl.shadowMap.type = initialConfig.shadowSoft
-      ? THREE.PCFSoftShadowMap
-      : THREE.PCFShadowMap;
+    // Three r188 removed PCFSoftShadowMap; soft shadows come from the light's shadow radius.
+    this.webgl.shadowMap.type = THREE.PCFShadowMap;
 
     container.appendChild(canvas);
 
@@ -86,11 +85,10 @@ export class Renderer {
 
   applyProfile(config: GraphicsProfileConfig): void {
     const shadowsChanged = this.config.shadows !== config.shadows;
-    const softChanged = this.config.shadowSoft !== config.shadowSoft;
     this.config = config;
     this.webgl.shadowMap.enabled = config.shadows;
-    this.webgl.shadowMap.type = config.shadowSoft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    if (shadowsChanged || softChanged) this.webgl.shadowMap.needsUpdate = true;
+    this.webgl.shadowMap.type = THREE.PCFShadowMap;
+    if (shadowsChanged) this.webgl.shadowMap.needsUpdate = true;
     this.resolutionScale = clamp(this.resolutionScale, config.minResolutionScale, 1);
     this.resizeNow();
   }

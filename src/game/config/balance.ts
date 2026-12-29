@@ -86,6 +86,8 @@ export const BALANCE = {
     spawnMinAhead: 320,
     spawnMaxAhead: 420,
     despawnBehind: 60,
+    // Vehicles that fall this far ahead of the player (beyond fog) return to the pool.
+    despawnAhead: 540,
     spawnInterval: 0.35,
     minLaneGap: 25,
     wallWindow: 60,

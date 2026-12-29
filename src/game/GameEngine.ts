@@ -21,13 +21,16 @@ import { VISUAL } from './config/visuals';
 import { EventBus } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
 import { clamp, lerp, msToKmh } from './core/math';
+import { Rng, seedFromNow } from './core/Rng';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { CameraRig, type CameraState } from './render/CameraRig';
 import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
 import { SkyDome } from './render/SkyDome';
+import { DifficultyDirector } from './systems/DifficultyDirector';
 import { InputManager } from './systems/InputManager';
+import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
 import { createPlayerCarVisual } from './vehicles/VehicleFactory';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
 import type { VehicleVisual } from './vehicles/VehicleVisual';
@@ -56,6 +59,8 @@ export class GameEngine implements GameBridge {
   private readonly sky: SkyDome;
   private readonly lighting: Lighting;
   private readonly highway: HighwayManager;
+  private readonly traffic: TrafficSystem;
+  private readonly director = new DifficultyDirector();
   private readonly player: PlayerVehicle;
   private readonly playerVisual: VehicleVisual;
   private readonly input: InputManager;
@@ -120,6 +125,8 @@ export class GameEngine implements GameBridge {
     this.highway = new HighwayManager(config);
     this.scene.add(this.highway.group);
     this.highway.reset(0);
+    this.traffic = new TrafficSystem(new Rng(seedFromNow()), config);
+    this.scene.add(this.traffic.group);
 
     this.player = new PlayerVehicle();
     this.playerVisual = createPlayerCarVisual().visual;
@@ -262,6 +269,11 @@ export class GameEngine implements GameBridge {
     return this.touchController;
   }
 
+  /** Developer-only traffic fairness counters, read by the Phase 4 debug checks. */
+  getTrafficDebug(): TrafficDebugInfo {
+    return this.traffic.getDebugInfo();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -275,6 +287,7 @@ export class GameEngine implements GameBridge {
 
     this.input.dispose();
     this.touchController.clearAll();
+    this.traffic.dispose();
     this.playerVisual.dispose();
     this.highway.dispose();
     this.sky.dispose();
@@ -321,6 +334,9 @@ export class GameEngine implements GameBridge {
     if (result.nitroStarted) this.eventBus.emit('nitroToggle', { active: true });
     if (result.nitroEnded) this.eventBus.emit('nitroToggle', { active: false });
 
+    const profile = GRAPHICS_PROFILES[this.effectiveProfile];
+    const target = this.director.step(this.player.body.s, profile.maxTraffic);
+    this.traffic.step(dt, this.player.body.s, target);
     this.highway.update(this.player.body.s);
     this.hudStepCounter++;
     if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
@@ -351,6 +367,8 @@ export class GameEngine implements GameBridge {
     this.player.reset();
     this.hudStepCounter = 0;
     this.menuAnchor = 0;
+    this.director.reset();
+    this.traffic.reset();
     this.highway.reset(0);
     this.playerVisual.reset();
     this.input.clearAll();
@@ -364,6 +382,8 @@ export class GameEngine implements GameBridge {
   private enterMenu(): void {
     this.player.reset();
     this.menuAnchor = 0;
+    this.director.reset();
+    this.traffic.reset();
     this.highway.reset(0);
     this.playerVisual.reset();
     this.rig.snapToMenu();
@@ -401,6 +421,7 @@ export class GameEngine implements GameBridge {
         brake: active ? this.currentInput.brake : 0,
         nitroActive: active && this.player.nitroActive,
       });
+      this.traffic.render(alpha, this.player.body.s);
       cameraState = {
         mode: phase === 'gameover' ? 'gameover' : 'chase',
         playerX: interpolatedX,
@@ -488,7 +509,7 @@ export class GameEngine implements GameBridge {
       drawCalls: info.render.calls,
       triangles: info.render.triangles,
       geometries: info.memory.geometries,
-      activeTraffic: 0,
+      activeTraffic: this.traffic.activeCount,
       activePolice: 0,
       activeParticles: 0,
       qualityStep: this.autoQualityStep,
@@ -509,6 +530,7 @@ export class GameEngine implements GameBridge {
     this.sky.applyProfile(config);
     this.lighting.applyProfile(config);
     this.highway.applyProfile(config);
+    this.traffic.applyProfile(config);
     this.adaptive.reset(config);
 
     // Shadow type / enable changes require materials to recompile.

@@ -379,6 +379,8 @@ dated in Section 11.
 | Date | Change | Reason | Measured by |
 | --- | --- | --- | --- |
 | 2026-12-28 | Initial budgets set | Phase 0 planning | — |
+| 2026-12-29 | Adaptive resolution: desktop recovery threshold 14 → 18.5 ms; EMA frame-time smoothing (0.5 s) instead of a 60-frame ring; 0.75 s run-start warm-up; 1 s minimum between drops | At 60 Hz a steady frame is 16.67 ms, so the old 14 ms lower limit could never recover; the 60-frame ring held slow history for seconds at low FPS; startup hitches caused a permanent drop to 0.90 | Phase 8 forced-load test and `AdaptiveResolution.test.ts` |
+| 2026-12-29 | No budget change needed. Desktop 1920 × 1080 measured: Low 59.4 FPS avg, Medium 60.0, High 60.0; draw calls ≤ 95; triangles ≤ 18.6k; assets 1.14 MB; 5-minute heap sawtooth 19–46 MB with geometries flat at 45; audio continuous voices 11, one-shots ≤ 2 | Results are inside existing budgets | `docs/PERFORMANCE_REPORT.md` |
 
 Only measured results may change a budget. Add a new row for each change.
 

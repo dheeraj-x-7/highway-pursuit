@@ -87,13 +87,17 @@ export const GRAPHICS_PROFILES: Record<GraphicsProfile, GraphicsProfileConfig> =
 
 export const ADAPTIVE = {
   desktopUpperFrameMs: 19,
-  desktopLowerFrameMs: 14,
+  // At 60 Hz a steady frame is 16.67 ms, so the recovery threshold must sit above it
+  // with room for small scheduler jitter (about 54 FPS or better).
+  desktopLowerFrameMs: 18.5,
   mobileUpperFrameMs: 36,
   mobileLowerFrameMs: 20,
   downgradePerSecond: 0.1,
   upgradePerSecond: 0.05,
+  downgradeCooldownSeconds: 1,
   recoverDelaySeconds: 5,
-  downgradeCooldownSeconds: 20,
+  warmupSeconds: 0.75,
+  emaTimeConstantSeconds: 0.5,
   heavyDowngradeWindowSeconds: 10,
   heavyDowngradePauseSeconds: 20,
 } as const;

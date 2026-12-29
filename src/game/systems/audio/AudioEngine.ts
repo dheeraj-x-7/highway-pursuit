@@ -48,9 +48,20 @@ export class AudioEngine {
   private sirenHigh = false;
   private musicMode: 'none' | 'menu' | 'run' = 'none';
   private disposed = false;
+  private oneShotVoices = 0;
+  private continuousVoices = 0;
 
   get isRunning(): boolean {
     return this.ctx !== null && this.ctx.state === 'running';
+  }
+
+  get state(): 'uninitialized' | AudioContextState {
+    return this.ctx ? this.ctx.state : 'uninitialized';
+  }
+
+  /** Voice counters for the memory/leak checks (PERFORMANCE_PLAN.md §9). */
+  get voiceCounts(): { continuous: number; oneShots: number } {
+    return { continuous: this.continuousVoices, oneShots: this.oneShotVoices };
   }
 
   get isInitialized(): boolean {
@@ -451,6 +462,8 @@ export class AudioEngine {
     pulseDepth.connect(runFilter.frequency);
     pulse.start();
 
+    // 2 engine oscillators + nitro source + siren + scrape + 3 menu pads + 3 run voices.
+    this.continuousVoices = 11;
     this.applyBusGains();
   }
 
@@ -522,7 +535,9 @@ export class AudioEngine {
     env.gain.exponentialRampToValueAtTime(0.0001, options.start + options.duration);
     osc.connect(env);
     env.connect(this.sfxBus);
+    this.oneShotVoices++;
     osc.onended = () => {
+      this.oneShotVoices = Math.max(0, this.oneShotVoices - 1);
       osc.disconnect();
       env.disconnect();
     };
@@ -561,7 +576,9 @@ export class AudioEngine {
     src.connect(filter);
     filter.connect(env);
     env.connect(options.output ?? this.sfxBus);
+    this.oneShotVoices++;
     src.onended = () => {
+      this.oneShotVoices = Math.max(0, this.oneShotVoices - 1);
       src.disconnect();
       filter.disconnect();
       env.disconnect();

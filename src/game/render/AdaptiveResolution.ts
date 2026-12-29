@@ -7,17 +7,21 @@ export interface AdaptiveSampleResult {
   qualityStepDown: boolean;
 }
 
-/** Smoothed frame-time monitor that adjusts render resolution to protect frame rate. */
+/**
+ * Smoothed frame-time monitor that adjusts render resolution to protect frame rate.
+ * Uses an exponential moving average so it responds to a spike within about 1-2 s,
+ * then recovers slowly only after ADAPTIVE.recoverDelaySeconds of light frames.
+ */
 export class AdaptiveResolution {
-  private readonly samples = new Float32Array(60);
-  private sampleIndex = 0;
-  private sampleCount = 0;
-  private sampleSum = 0;
+  // Exponential moving average of frame time: reacts within about a second even at low FPS.
+  private emaFrameMs = 0;
+  private hasEma = false;
 
   private readonly isTouch: boolean;
   private config: GraphicsProfileConfig;
   private scale = 1;
   private secondTimer = 0;
+  private enabledElapsed = 0;
   private secondsSinceDowngrade = 999;
   private elapsed = 0;
   private upgradePauseUntil = 0;
@@ -38,11 +42,14 @@ export class AdaptiveResolution {
     if (!keepScale) this.scale = 1;
     this.scale = Math.min(1, Math.max(config.minResolutionScale, this.scale));
     this.secondTimer = 0;
+    this.enabledElapsed = 0;
     this.secondsSinceDowngrade = 999;
     this.elapsed = 0;
     this.upgradePauseUntil = 0;
     this.recentDowngrades = [];
-    this.clearSamples();
+    this.wasEnabled = false;
+    this.emaFrameMs = 0;
+    this.hasEma = false;
   }
 
   /**
@@ -56,38 +63,46 @@ export class AdaptiveResolution {
     }
     if (!this.wasEnabled) {
       this.wasEnabled = true;
-      this.clearSamples();
       this.secondTimer = 0;
+      this.enabledElapsed = 0;
+      this.emaFrameMs = 0;
+      this.hasEma = false;
     }
+
+    // Ignore startup hitches right after the run begins (camera switch, first-frame compile).
+    this.enabledElapsed += dtSeconds;
+    this.secondsSinceDowngrade += dtSeconds;
+    if (this.enabledElapsed < ADAPTIVE.warmupSeconds) return result;
 
     const clamped = Math.min(Math.max(frameMs, 0), 100);
-    if (this.sampleCount < this.samples.length) {
-      this.samples[this.sampleIndex] = clamped;
-      this.sampleSum += clamped;
-      this.sampleCount++;
+    if (!this.hasEma) {
+      this.emaFrameMs = clamped;
+      this.hasEma = true;
     } else {
-      this.sampleSum -= this.samples[this.sampleIndex];
-      this.samples[this.sampleIndex] = clamped;
-      this.sampleSum += clamped;
+      const alpha = 1 - Math.exp(-dtSeconds / ADAPTIVE.emaTimeConstantSeconds);
+      this.emaFrameMs += (clamped - this.emaFrameMs) * alpha;
     }
-    this.sampleIndex = (this.sampleIndex + 1) % this.samples.length;
 
     this.elapsed += dtSeconds;
-    this.secondsSinceDowngrade += dtSeconds;
     this.secondTimer += dtSeconds;
-    if (this.secondTimer < 1) return result;
-    this.secondTimer -= 1;
+    if (this.secondTimer < 1 - 1e-6) return result;
+    this.secondTimer = 0;
 
-    const average = this.sampleSum / Math.max(1, this.sampleCount);
+    const average = this.emaFrameMs;
     const upper = this.isTouch ? ADAPTIVE.mobileUpperFrameMs : ADAPTIVE.desktopUpperFrameMs;
     const lower = this.isTouch ? ADAPTIVE.mobileLowerFrameMs : ADAPTIVE.desktopLowerFrameMs;
 
     if (average > upper) {
       if (this.scale > this.config.minResolutionScale + 1e-6) {
-        this.scale = Math.max(this.config.minResolutionScale, this.scale - ADAPTIVE.downgradePerSecond);
-        this.secondsSinceDowngrade = 0;
-        this.noteDowngrade();
-        result.scaleChanged = true;
+        if (this.secondsSinceDowngrade >= ADAPTIVE.downgradeCooldownSeconds - 1e-6) {
+          this.scale = Math.max(
+            this.config.minResolutionScale,
+            this.scale - ADAPTIVE.downgradePerSecond,
+          );
+          this.secondsSinceDowngrade = 0;
+          this.noteDowngrade();
+          result.scaleChanged = true;
+        }
       } else {
         result.qualityStepDown = true;
       }
@@ -113,11 +128,5 @@ export class AdaptiveResolution {
       this.upgradePauseUntil = this.elapsed + ADAPTIVE.heavyDowngradePauseSeconds;
       this.recentDowngrades = [];
     }
-  }
-
-  private clearSamples(): void {
-    this.sampleIndex = 0;
-    this.sampleCount = 0;
-    this.sampleSum = 0;
   }
 }

@@ -365,8 +365,21 @@ export class GameEngine implements GameBridge {
   }
 
   /** Developer-only audio state for the Phase 7 browser checks. */
-  getAudioDebug(): { initialized: boolean; running: boolean } {
-    return { initialized: this.audio.isInitialized, running: this.audio.isRunning };
+  getAudioDebug(): {
+    initialized: boolean;
+    running: boolean;
+    state: string;
+    continuousVoices: number;
+    oneShotVoices: number;
+  } {
+    const voices = this.audio.voiceCounts;
+    return {
+      initialized: this.audio.isInitialized,
+      running: this.audio.isRunning,
+      state: this.audio.state,
+      continuousVoices: voices.continuous,
+      oneShotVoices: voices.oneShots,
+    };
   }
 
   /** Developer-only state dump for scripted browser checks (near misses, police states). */
@@ -901,6 +914,7 @@ export class GameEngine implements GameBridge {
     this.traffic.setBlobVisible(showBlob);
     this.police.setBlobVisible(showBlob);
     this.adaptive.reset(config);
+    this.renderer.setResolutionScale(this.adaptive.currentScale);
 
     // Shadow type / enable changes require materials to recompile.
     this.scene.traverse((object) => {

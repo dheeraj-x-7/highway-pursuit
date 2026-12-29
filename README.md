@@ -8,7 +8,7 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**Phase 7 — Game systems and interface: complete. Phase 8 is in progress.**
+**Phase 8 — Mobile and performance optimization: complete. Phase 9 (hosting and portal preparation) is in progress.**
 
 The project is in active development. The playable V1 is built phase by phase according to
 `docs/DEVELOPMENT_ROADMAP.md`. Latest status is recorded at the end of this file.
@@ -91,6 +91,10 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | [docs/PERFORMANCE_PLAN.md](docs/PERFORMANCE_PLAN.md) | Hardware targets, frame/scene/memory budgets, Low/Medium/High profiles, adaptive resolution, measurement method, phase gates |
 | [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases 0–9 with deliverables and measurable acceptance criteria, risk register |
 | [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) | 16 accepted architecture decision records (ADR-001 to ADR-016) |
+| [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) | Phase 8 measured desktop, adaptive, memory and mobile-emulation results and limits |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Static hosting, GitHub Pages workflow, portal zip and post-deploy checklist |
+| [docs/RELEASE_NOTES_V1.md](docs/RELEASE_NOTES_V1.md) | V1.0.0 release notes |
+| [docs/PORTAL_PACKAGE.md](docs/PORTAL_PACKAGE.md) | Portal description, controls and credits text |
 | [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 
 ## Architecture summary
@@ -116,6 +120,24 @@ docs/               Design, architecture, visual, performance and roadmap docume
   vehicles; ≤ 12 MB total assets; ≤ 64 MB GPU texture memory. Budgets are measured and
   adjusted with recorded evidence in `docs/PERFORMANCE_PLAN.md`.
 
+### Measured performance (Phase 8, headless Chrome, 1920 × 1080)
+
+| Profile | Avg FPS | Draw calls | Triangles | Sim step |
+| --- | --- | --- | --- | --- |
+| Low | 59.4 | 67–73 | ~11.5k | 0.14 ms |
+| Medium | 60.0 | 82–95 | ~16.3k | 0.14 ms |
+| High | 60.0 | 82–89 | ~16.8k | 0.10 ms |
+
+- 5-minute run at 1920 × 1080 Medium: 57.5 FPS average, heap 19–46 MB (GC sawtooth, no
+  upward trend), geometries flat at 45 after pool warm-up, 11 constant audio voices and
+  at most 2 one-shot voices.
+- Adaptive resolution dropped from 1.00 to 0.60 within 1 s of a forced frame-time spike
+  and recovered after the recovery delay; Auto stepped Medium → Low under sustained load.
+- Production build size: 1.14 MB total (254 KB gzip JS, 8 KB gzip CSS, 188 KB fonts).
+- Mobile checks used Chrome touch emulation (740 × 360 and 360 × 640), not a physical
+  phone. Real-device FPS and thermal numbers are not measured.
+- Full report: [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md).
+
 ## Roadmap at a glance
 
 | Phase | Name | Status |
@@ -127,9 +149,9 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | 4 | Highway and traffic | Complete |
 | 5 | Police pursuit AI | Complete |
 | 6 | Visual assets and effects | Complete |
-| 7 | Game systems and interface | In progress |
-| 8 | Mobile and performance optimization | Not started |
-| 9 | Hosting and portal preparation | Not started |
+| 7 | Game systems and interface | Complete |
+| 8 | Mobile and performance optimization | Complete |
+| 9 | Hosting and portal preparation | In progress |
 
 ## Open questions
 

@@ -27,7 +27,13 @@ function GameUI({ bridge }: { bridge: GameBridge }) {
     const query = window.matchMedia('(orientation: portrait)');
     const onChange = () => setPortrait(query.matches);
     query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
+    window.addEventListener('resize', onChange);
+    window.addEventListener('orientationchange', onChange);
+    return () => {
+      query.removeEventListener('change', onChange);
+      window.removeEventListener('resize', onChange);
+      window.removeEventListener('orientationchange', onChange);
+    };
   }, []);
 
   useEffect(() => {

@@ -12,7 +12,7 @@ interface GameOverScreenProps {
 export default function GameOverScreen({ bridge, summary, save }: GameOverScreenProps) {
   return (
     <div className="absolute inset-0 z-30 flex items-start justify-center overflow-y-auto bg-ui-bg/70 p-3 backdrop-blur-[2px]">
-      <Panel className="hp-panel-in my-auto w-full max-w-md p-5 sm:p-6">
+      <Panel className="hp-panel-in hp-gameover-panel my-auto w-full max-w-md p-5 sm:p-6">
         <p className="text-[11px] font-semibold tracking-[0.3em] text-danger uppercase">
           Vehicle disabled
         </p>
@@ -20,7 +20,7 @@ export default function GameOverScreen({ bridge, summary, save }: GameOverScreen
           Busted
         </h2>
 
-        <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-2 border-y border-ui-border py-4 text-sm">
+        <dl className="hp-gameover-stats mt-5 grid grid-cols-2 gap-x-6 gap-y-2 border-y border-ui-border py-4 text-sm">
           <dt className="text-ui-muted">Distance</dt>
           <dd className="hp-tabular text-right font-medium">{formatDistance(summary.distanceM)}</dd>
           <dt className="text-ui-muted">Score</dt>
@@ -51,7 +51,7 @@ export default function GameOverScreen({ bridge, summary, save }: GameOverScreen
           </p>
         </div>
 
-        <div className="mt-5 flex gap-2.5">
+        <div className="hp-gameover-actions mt-5 flex gap-2.5">
           <Button
             variant="primary"
             size="lg"

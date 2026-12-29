@@ -22,10 +22,10 @@ export default function MainMenu({ bridge, save, notice, onNavigate }: MainMenuP
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex items-center p-3 sm:p-8">
-      <Panel className="hp-panel-in pointer-events-auto max-h-full w-full max-w-[22rem] overflow-y-auto p-5 sm:ml-2 sm:p-6 lg:ml-8">
+      <Panel className="hp-panel-in hp-menu-panel pointer-events-auto max-h-full w-full max-w-[22rem] overflow-y-auto p-5 sm:ml-2 sm:p-6 lg:ml-8">
         <Logo compact />
 
-        <nav className="mt-6 flex flex-col gap-2.5" aria-label="Main menu">
+        <nav className="hp-menu-nav mt-6 flex flex-col gap-2.5" aria-label="Main menu">
           <Button
             variant="primary"
             size="lg"
@@ -56,7 +56,7 @@ export default function MainMenu({ bridge, save, notice, onNavigate }: MainMenuP
           </p>
         )}
 
-        <div className="mt-5 grid grid-cols-3 gap-2 border-t border-ui-border pt-4 text-center">
+        <div className="hp-stats mt-5 grid grid-cols-3 gap-2 border-t border-ui-border pt-4 text-center">
           <div>
             <p className="text-[9px] font-semibold tracking-[0.16em] text-ui-muted uppercase">
               Best Distance
@@ -81,7 +81,7 @@ export default function MainMenu({ bridge, save, notice, onNavigate }: MainMenuP
           </div>
         </div>
 
-        <p className="mt-4 text-center text-[10px] tracking-[0.2em] text-ui-muted/70 uppercase">
+        <p className="hp-version mt-4 text-center text-[10px] tracking-[0.2em] text-ui-muted/70 uppercase">
           v{GAME_VERSION}
         </p>
       </Panel>

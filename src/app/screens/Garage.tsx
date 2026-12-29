@@ -21,7 +21,7 @@ const CAR_STATS = [
 export default function Garage({ bridge, save, onBack }: GarageProps) {
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between gap-3 p-3 sm:flex-row sm:items-center sm:p-8">
-      <Panel className="hp-panel-in pointer-events-auto max-h-full w-full max-w-xs overflow-y-auto p-4 sm:p-5">
+      <Panel className="hp-panel-in hp-garage-panel pointer-events-auto max-h-full w-full max-w-xs overflow-y-auto p-4 sm:p-5">
         <SectionLabel>Garage</SectionLabel>
         <h2 className="mt-1 font-display text-2xl leading-none font-bold tracking-[0.06em] uppercase sm:text-3xl">
           Pursuit GT
@@ -43,9 +43,9 @@ export default function Garage({ bridge, save, onBack }: GarageProps) {
         </div>
       </Panel>
 
-      <Panel className="hp-panel-in pointer-events-auto max-h-full w-full max-w-xs overflow-y-auto p-4 sm:p-5">
+      <Panel className="hp-panel-in hp-garage-panel pointer-events-auto max-h-full w-full max-w-xs overflow-y-auto p-4 sm:p-5">
         <SectionLabel>Performance</SectionLabel>
-        <div className="mt-3 flex flex-col gap-3">
+        <div className="hp-stat-list mt-3 flex flex-col gap-3">
           {CAR_STATS.map((stat) => (
             <StatBar key={stat.label} label={stat.label} value={stat.value} max={10} />
           ))}

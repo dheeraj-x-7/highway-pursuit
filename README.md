@@ -8,7 +8,7 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**Phase 5 — Police pursuit AI and collisions: complete. Phase 6 is in progress.**
+**Phase 6 — Visual assets and effects: complete. Phase 7 is in progress.**
 
 The project is in active development. The playable V1 is built phase by phase according to
 `docs/DEVELOPMENT_ROADMAP.md`. Latest status is recorded at the end of this file.
@@ -126,8 +126,8 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | 3 | Player vehicle and controls | Complete |
 | 4 | Highway and traffic | Complete |
 | 5 | Police pursuit AI | Complete |
-| 6 | Visual assets and effects | In progress |
-| 7 | Game systems and interface | Not started |
+| 6 | Visual assets and effects | Complete |
+| 7 | Game systems and interface | In progress |
 | 8 | Mobile and performance optimization | Not started |
 | 9 | Hosting and portal preparation | Not started |
 

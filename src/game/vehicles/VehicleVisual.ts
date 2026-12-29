@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { approachExp, clamp, lerp } from '../core/math';
+import type { BlobShadowKit } from '../render/BlobShadow';
 
 export interface VehicleVisualState {
   speed: number;
@@ -23,6 +24,8 @@ export interface VehicleVisualParts {
   wheelSteerAngle?: number;
   /** Set when this visual owns its GPU resources and should dispose them itself. */
   ownedResources?: Array<{ dispose(): void }>;
+  /** Shared blob shadow shown on profiles without real shadows. */
+  blobShadow?: { kit: BlobShadowKit; width: number; length: number };
 }
 
 /**
@@ -33,6 +36,7 @@ export class VehicleVisual {
   readonly root = new THREE.Group();
   private readonly chassis = new THREE.Group();
   private readonly wheels: THREE.Mesh[] = [];
+  private readonly blobMesh: THREE.Mesh | null = null;
   private readonly wheelRadius: number;
   private readonly wheelSteerAngle: number;
   private readonly ownedResources: Array<{ dispose(): void }>;
@@ -77,6 +81,21 @@ export class VehicleVisual {
         this.root.add(wheel);
       }
     }
+
+    if (parts.blobShadow) {
+      const blob = new THREE.Mesh(parts.blobShadow.kit.geometry, parts.blobShadow.kit.material);
+      blob.scale.set(parts.blobShadow.width * 1.2, 1, parts.blobShadow.length * 1.12);
+      blob.position.y = 0.025;
+      blob.renderOrder = 1;
+      blob.visible = false;
+      this.blobMesh = blob;
+      this.root.add(blob);
+    }
+  }
+
+  /** Blob shadows are visible only when real shadow maps are off (Low profile). */
+  setBlobVisible(visible: boolean): void {
+    if (this.blobMesh) this.blobMesh.visible = visible;
   }
 
   reset(): void {

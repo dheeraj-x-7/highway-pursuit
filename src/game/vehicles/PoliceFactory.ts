@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import { VISUAL } from '../config/visuals';
 import { VehicleVisual } from './VehicleVisual';
+import type { BlobShadowKit } from '../render/BlobShadow';
 import {
   boxPart,
   createWheelGeometry,
@@ -18,7 +19,7 @@ export interface PoliceVisualHandle {
 }
 
 /** Placeholder police interceptor: black sedan with white roof/doors and a light bar. */
-export function createPoliceCarVisual(): PoliceVisualHandle {
+export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualHandle {
   const p = BALANCE.police;
   const width = p.width;
   const length = p.length;
@@ -108,6 +109,7 @@ export function createPoliceCarVisual(): PoliceVisualHandle {
     wheelMaterial,
     wheelRadius,
     wheelSteerAngle: 0.28,
+    blobShadow: blobShadow ? { kit: blobShadow, width, length } : undefined,
     ownedResources: [
       paintGeometry,
       detailGeometry,

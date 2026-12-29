@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
+import { EFFECTS } from '../config/effects';
 import type { GraphicsProfileConfig } from '../config/graphicsProfiles';
+import type { BlobShadowKit } from '../render/BlobShadow';
 import { clamp, lerp, moveTowards } from '../core/math';
 import type { EventBus } from '../core/EventBus';
 import type { Rng } from '../core/Rng';
@@ -80,17 +82,23 @@ export class PoliceSystem {
   private maxActive: number;
   private spawnCooldown = 0;
   private flashTime = 0;
+  private flashPeriod: number = EFFECTS.sirenFlashPeriod;
   private lastPlayerS = 0;
   private debugSpawns = 0;
   private debugSpawnViolations = 0;
 
-  constructor(rng: Rng, eventBus: EventBus, config: GraphicsProfileConfig) {
+  constructor(
+    rng: Rng,
+    eventBus: EventBus,
+    config: GraphicsProfileConfig,
+    blobShadow?: BlobShadowKit,
+  ) {
     this.group.name = 'police';
     this.rng = rng;
     this.bus = eventBus;
     this.maxActive = Math.min(config.maxPolice, BALANCE.police.poolSize);
     for (let i = 0; i < BALANCE.police.poolSize; i++) {
-      const handle = createPoliceCarVisual();
+      const handle = createPoliceCarVisual(blobShadow);
       this.group.add(handle.visual.root);
       const view: PoliceContactView = {
         index: i,
@@ -131,6 +139,15 @@ export class PoliceSystem {
 
   applyProfile(config: GraphicsProfileConfig): void {
     this.maxActive = Math.min(config.maxPolice, BALANCE.police.poolSize);
+  }
+
+  setBlobVisible(visible: boolean): void {
+    for (const unit of this.units) unit.handle.visual.setBlobVisible(visible);
+  }
+
+  /** Reduced flash lowers the siren flash rate (VISUAL_DESIGN.md §7, §12). */
+  setReducedFlash(enabled: boolean): void {
+    this.flashPeriod = enabled ? EFFECTS.sirenReducedFlashPeriod : EFFECTS.sirenFlashPeriod;
   }
 
   reset(): void {
@@ -321,7 +338,7 @@ export class PoliceSystem {
         unit.handle.blueLight.visible = false;
       } else {
         root.rotation.y = 0;
-        const red = Math.floor((this.flashTime + unit.index * 0.11) / 0.12) % 2 === 0;
+        const red = Math.floor((this.flashTime + unit.index * 0.11) / this.flashPeriod) % 2 === 0;
         unit.handle.redLight.visible = red;
         unit.handle.blueLight.visible = !red;
       }

@@ -11,6 +11,7 @@ import type {
   TouchInputController,
   Volumes,
 } from '../shared/types';
+import { AssetLoader } from './assets/AssetLoader';
 import { BALANCE, SIM } from './config/balance';
 import {
   GRAPHICS_PROFILES,
@@ -23,6 +24,7 @@ import { GameLoop } from './core/GameLoop';
 import { approachExp, clamp, lerp, msToKmh } from './core/math';
 import { Rng, seedFromNow } from './core/Rng';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
+import { createBlobShadowKit, type BlobShadowKit } from './render/BlobShadow';
 import { CameraRig, type CameraState } from './render/CameraRig';
 import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
@@ -36,6 +38,7 @@ import {
   type PlayerView,
   type PoliceDebugInfo,
 } from './systems/PoliceSystem';
+import { ParticleSystem } from './systems/ParticleSystem';
 import { ScoreSystem } from './systems/ScoreSystem';
 import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
 import { createPlayerCarVisual } from './vehicles/VehicleFactory';
@@ -65,9 +68,13 @@ export class GameEngine implements GameBridge {
   private readonly rig: CameraRig;
   private readonly sky: SkyDome;
   private readonly lighting: Lighting;
+  private readonly blobShadow: BlobShadowKit;
   private readonly highway: HighwayManager;
   private readonly traffic: TrafficSystem;
   private readonly police: PoliceSystem;
+  private readonly particles: ParticleSystem;
+  private readonly assetLoader = new AssetLoader();
+  private reducedFlash = false;
   private readonly collisions: CollisionSystem;
   private readonly score: ScoreSystem;
   private readonly director = new DifficultyDirector();
@@ -125,6 +132,8 @@ export class GameEngine implements GameBridge {
       notice: null,
     };
 
+    this.reducedFlash = this.snapshot.save.settings.reducedFlash;
+    this.blobShadow = createBlobShadowKit();
     this.scene = new THREE.Scene();
     this.scene.name = 'world';
 
@@ -146,14 +155,25 @@ export class GameEngine implements GameBridge {
     this.highway = new HighwayManager(config);
     this.scene.add(this.highway.group);
     this.highway.reset(0);
-    this.traffic = new TrafficSystem(new Rng(seedFromNow()), config);
+    this.traffic = new TrafficSystem(new Rng(seedFromNow()), config, this.blobShadow);
     this.scene.add(this.traffic.group);
 
     this.player = new PlayerVehicle();
-    this.playerVisual = createPlayerCarVisual().visual;
+    this.playerVisual = createPlayerCarVisual(this.blobShadow).visual;
     this.scene.add(this.playerVisual.root);
-    this.police = new PoliceSystem(new Rng(seedFromNow()), this.eventBus, config);
+    this.police = new PoliceSystem(
+      new Rng(seedFromNow()),
+      this.eventBus,
+      config,
+      this.blobShadow,
+    );
     this.scene.add(this.police.group);
+    this.particles = new ParticleSystem(this.scene, new Rng(seedFromNow()), config);
+    const showBlob = !config.shadows;
+    this.playerVisual.setBlobVisible(showBlob);
+    this.traffic.setBlobVisible(showBlob);
+    this.police.setBlobVisible(showBlob);
+    this.police.setReducedFlash(this.reducedFlash);
     this.collisions = new CollisionSystem(
       this.eventBus,
       new Rng(seedFromNow()),
@@ -163,6 +183,9 @@ export class GameEngine implements GameBridge {
     this.score = new ScoreSystem(this.player);
     this.eventBus.on('playerHit', this.handlePlayerHitEvent);
     this.eventBus.on('policeDisabled', this.handlePoliceDisabledEvent);
+    this.eventBus.on('collisionSparks', this.handleCollisionSparksEvent);
+    this.eventBus.on('takedown', this.handleTakedownEvent);
+    this.eventBus.on('nearMiss', this.handleNearMissEvent);
 
     this.adaptive = new AdaptiveResolution(config, this.isTouchDevice);
     this.input = new InputManager({
@@ -182,6 +205,7 @@ export class GameEngine implements GameBridge {
       phase: 'loading',
       loading: { progress: 0.08, label: 'Building highway...' },
     });
+    void this.assetLoader.load();
     this.loop.start();
   }
 
@@ -259,6 +283,8 @@ export class GameEngine implements GameBridge {
   }
 
   setReducedFlash(enabled: boolean): void {
+    this.reducedFlash = enabled;
+    this.police.setReducedFlash(enabled);
     this.publish({
       save: {
         ...this.snapshot.save,
@@ -268,6 +294,8 @@ export class GameEngine implements GameBridge {
   }
 
   resetSaveData(): void {
+    this.reducedFlash = false;
+    this.police.setReducedFlash(false);
     this.profileSetting = 'auto';
     this.autoQualityStep = 0;
     this.lastAutoStepElapsed = -10;
@@ -376,9 +404,11 @@ export class GameEngine implements GameBridge {
 
     this.input.dispose();
     this.touchController.clearAll();
+    this.particles.dispose();
     this.police.dispose();
     this.traffic.dispose();
     this.playerVisual.dispose();
+    this.blobShadow.dispose();
     this.highway.dispose();
     this.sky.dispose();
     this.lighting.dispose();
@@ -455,6 +485,19 @@ export class GameEngine implements GameBridge {
       );
     }
     this.score.update(simDt, body.s, this.player);
+    this.particles.updateAmbient({
+      dt: simDt,
+      playerX: body.x,
+      playerSpeed: body.speed,
+      steer: this.currentInput.steer,
+      nitroActive: this.player.nitroActive,
+      edgeSide: result.edgeSide,
+      damage: this.player.damage,
+      playerS: body.s,
+      police: this.police.views,
+      reducedFlash: this.reducedFlash,
+    });
+    this.particles.update(simDt, body.speed);
     this.highway.update(body.s);
     this.hudStepCounter++;
     if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
@@ -500,6 +543,20 @@ export class GameEngine implements GameBridge {
     this.eventBus.emit('takedown', { x: event.x, z: event.z });
   };
 
+  private readonly handleCollisionSparksEvent = (
+    event: GameplayEvents['collisionSparks'],
+  ): void => {
+    this.particles.emitSparks(event.x, event.z, event.count, event.strength);
+  };
+
+  private readonly handleTakedownEvent = (event: GameplayEvents['takedown']): void => {
+    this.particles.emitTakedown(event.x, event.z);
+  };
+
+  private readonly handleNearMissEvent = (event: GameplayEvents['nearMiss']): void => {
+    this.particles.emitNearMiss(event.side, event.x, event.z);
+  };
+
   private buildHud(): HudSnapshot {
     const body = this.player.body;
     return {
@@ -530,6 +587,7 @@ export class GameEngine implements GameBridge {
     this.police.reset();
     this.collisions.reset();
     this.score.reset();
+    this.particles.reset();
     this.highway.reset(0);
     this.playerVisual.reset();
     this.input.clearAll();
@@ -652,7 +710,10 @@ export class GameEngine implements GameBridge {
             : 'Painting the sunset...';
       this.nextLoadingPublish = this.loadingElapsed + 0.1;
       this.publish({
-        loading: { progress: round(0.08 + t * 0.87, 2), label },
+        loading: {
+          progress: round(0.06 + this.assetLoader.progress * 0.08 + t * 0.86, 2),
+          label,
+        },
       });
     }
   }
@@ -675,7 +736,7 @@ export class GameEngine implements GameBridge {
       geometries: info.memory.geometries,
       activeTraffic: this.traffic.activeCount,
       activePolice: this.police.activeCount,
-      activeParticles: 0,
+      activeParticles: this.particles.activeCount,
       qualityStep: this.autoQualityStep,
       profile: this.effectiveProfile,
       heapMb,
@@ -696,6 +757,11 @@ export class GameEngine implements GameBridge {
     this.highway.applyProfile(config);
     this.traffic.applyProfile(config);
     this.police.applyProfile(config);
+    this.particles.applyProfile(config);
+    const showBlob = !config.shadows;
+    this.playerVisual.setBlobVisible(showBlob);
+    this.traffic.setBlobVisible(showBlob);
+    this.police.setBlobVisible(showBlob);
     this.adaptive.reset(config);
 
     // Shadow type / enable changes require materials to recompile.

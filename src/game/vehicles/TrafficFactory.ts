@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import { TRAFFIC_COLORS, VISUAL } from '../config/visuals';
 import { VehicleVisual } from './VehicleVisual';
+import type { BlobShadowKit } from '../render/BlobShadow';
 import {
   boxPart,
   cylinderPart,
@@ -214,8 +215,13 @@ export interface TrafficVisualHandle {
   setColor: (colorIndex: number) => void;
 }
 
-export function createTrafficVisual(kit: TrafficVisualKit, type: TrafficType): TrafficVisualHandle {
+export function createTrafficVisual(
+  kit: TrafficVisualKit,
+  type: TrafficType,
+  blobShadow?: BlobShadowKit,
+): TrafficVisualHandle {
   const set = kit.geometry[type];
+  const size = BALANCE.traffic.types[type];
   const paintMaterial = new THREE.MeshStandardMaterial({
     color: TRAFFIC_COLORS[0],
     roughness: 0.45,
@@ -229,6 +235,7 @@ export function createTrafficVisual(kit: TrafficVisualKit, type: TrafficType): T
     detailMaterial: kit.detailMaterial,
     lightMaterial: kit.lightMaterial,
     ownedResources: [paintMaterial],
+    blobShadow: blobShadow ? { kit: blobShadow, width: size.width, length: size.length } : undefined,
   });
   visual.root.visible = false;
   return {

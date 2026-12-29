@@ -3,14 +3,23 @@ import type { GameBridge } from '../shared/types';
 import GameCanvas from './components/GameCanvas';
 import PerfOverlay from './components/PerfOverlay';
 import LoadingScreen from './screens/LoadingScreen';
+import SpeedLines from './components/SpeedLines';
 import { useGameSnapshot } from './store/useGame';
 
 function GameUI({ bridge }: { bridge: GameBridge }) {
   const snapshot = useGameSnapshot(bridge);
   const loading = snapshot.phase === 'boot' || snapshot.phase === 'loading';
+  const hud = snapshot.hud;
+  const speedIntensity =
+    snapshot.phase === 'playing' && hud
+      ? hud.nitroActive
+        ? 1
+        : Math.min(1, Math.max(0, (hud.speedKmh - 215) / 30))
+      : 0;
 
   return (
     <>
+      {speedIntensity > 0.02 && <SpeedLines intensity={speedIntensity} />}
       {loading && <LoadingScreen progress={snapshot.loading.progress} label={snapshot.loading.label} />}
 
       {snapshot.phase === 'menu' && (

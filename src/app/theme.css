@@ -147,6 +147,31 @@ button,
   -webkit-touch-callout: none;
 }
 
+@keyframes hp-speed-pulse {
+  from {
+    transform: rotate(var(--hp-angle)) translateX(24vmax) scaleX(var(--hp-line-scale));
+    opacity: 0.15;
+  }
+  to {
+    transform: rotate(var(--hp-angle)) translateX(38vmax) scaleX(calc(var(--hp-line-scale) * 1.2));
+    opacity: var(--hp-line-alpha);
+  }
+}
+
+.hp-speed-line {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22vmax;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.85));
+  transform-origin: 0 50%;
+  animation: hp-speed-pulse 0.3s linear infinite alternate;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

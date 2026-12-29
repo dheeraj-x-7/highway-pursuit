@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import type { GraphicsProfileConfig } from '../config/graphicsProfiles';
 import { kmhToMs, lerp } from '../core/math';
+import type { BlobShadowKit } from '../render/BlobShadow';
 import type { Rng } from '../core/Rng';
 import {
   createTrafficVisual,
@@ -84,7 +85,7 @@ export class TrafficSystem {
   private debugWallViolations = 0;
   private debugSpawnViolations = 0;
 
-  constructor(rng: Rng, config: GraphicsProfileConfig) {
+  constructor(rng: Rng, config: GraphicsProfileConfig, blobShadow?: BlobShadowKit) {
     this.group.name = 'traffic';
     this.rng = rng;
     this.maxActive = Math.min(config.maxTraffic, BALANCE.traffic.maxByProfile[config.name]);
@@ -93,7 +94,7 @@ export class TrafficSystem {
     for (const entry of POOL_LAYOUT) {
       const size = BALANCE.traffic.types[entry.type];
       for (let i = 0; i < entry.count; i++) {
-        const handle = createTrafficVisual(this.kit, entry.type);
+        const handle = createTrafficVisual(this.kit, entry.type, blobShadow);
         this.group.add(handle.visual.root);
         const view: TrafficContactView = {
           index: this.slots.length,
@@ -132,6 +133,10 @@ export class TrafficSystem {
 
   applyProfile(config: GraphicsProfileConfig): void {
     this.maxActive = Math.min(config.maxTraffic, BALANCE.traffic.maxByProfile[config.name]);
+  }
+
+  setBlobVisible(visible: boolean): void {
+    for (const slot of this.slots) slot.handle.visual.setBlobVisible(visible);
   }
 
   setMaxActive(maxActive: number): void {

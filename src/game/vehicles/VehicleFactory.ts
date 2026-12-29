@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import { VISUAL } from '../config/visuals';
 import { VehicleVisual } from './VehicleVisual';
+import type { BlobShadowKit } from '../render/BlobShadow';
 import {
   boxPart,
   createWheelGeometry,
@@ -17,7 +18,7 @@ export interface CarVisualHandle {
 }
 
 /** Original procedural sports coupe, "Pursuit GT". */
-export function createPlayerCarVisual(): CarVisualHandle {
+export function createPlayerCarVisual(blobShadow?: BlobShadowKit): CarVisualHandle {
   const width = BALANCE.player.width;
   const length = BALANCE.player.length;
   const half = width / 2;
@@ -109,6 +110,7 @@ export function createPlayerCarVisual(): CarVisualHandle {
     wheelMaterial,
     wheelRadius,
     wheelSteerAngle: 0.32,
+    blobShadow: blobShadow ? { kit: blobShadow, width, length } : undefined,
     ownedResources: [
       paintGeometry,
       detailGeometry,

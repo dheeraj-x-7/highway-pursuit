@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createDefaultSave, type SaveDataV1 } from '../shared/saveTypes';
+import type { SaveDataV1 } from '../shared/saveTypes';
 import type {
   GameBridge,
   GameSnapshot,
@@ -30,6 +30,8 @@ import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
 import { SkyDome } from './render/SkyDome';
+import { SaveManager } from './save/SaveManager';
+import { AudioEngine } from './systems/audio/AudioEngine';
 import { CollisionSystem } from './systems/CollisionSystem';
 import { DifficultyDirector } from './systems/DifficultyDirector';
 import { InputManager } from './systems/InputManager';
@@ -74,7 +76,13 @@ export class GameEngine implements GameBridge {
   private readonly police: PoliceSystem;
   private readonly particles: ParticleSystem;
   private readonly assetLoader = new AssetLoader();
+  private readonly saveManager: SaveManager;
+  private readonly audio = new AudioEngine();
   private reducedFlash = false;
+  private countdownTimer = 0;
+  private goCaptionTimer = 0;
+  private lastCountdownCaption: string | null = null;
+  private edgeScrapeStrength = 0;
   private readonly collisions: CollisionSystem;
   private readonly score: ScoreSystem;
   private readonly director = new DifficultyDirector();
@@ -120,19 +128,24 @@ export class GameEngine implements GameBridge {
       new URLSearchParams(window.location.search).get('debug') === 'perf';
     this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 
+    this.saveManager = new SaveManager();
+    const loadedSave = this.saveManager.load();
     this.snapshot = {
       phase: 'boot',
       loading: { progress: 0, label: 'Starting engine...' },
       hud: null,
       runSummary: null,
-      save: createDefaultSave(),
+      save: loadedSave,
       perf: null,
       contextLost: false,
       fatalError: null,
-      notice: null,
+      notice: this.saveManager.storageAvailable
+        ? null
+        : 'Progress may not be saved in this browser.',
     };
-
-    this.reducedFlash = this.snapshot.save.settings.reducedFlash;
+    this.profileSetting = loadedSave.settings.graphicsProfile;
+    this.reducedFlash = loadedSave.settings.reducedFlash;
+    this.audio.setVolumes(loadedSave.settings.volumes);
     this.blobShadow = createBlobShadowKit();
     this.scene = new THREE.Scene();
     this.scene.name = 'world';
@@ -186,11 +199,15 @@ export class GameEngine implements GameBridge {
     this.eventBus.on('collisionSparks', this.handleCollisionSparksEvent);
     this.eventBus.on('takedown', this.handleTakedownEvent);
     this.eventBus.on('nearMiss', this.handleNearMissEvent);
+    this.eventBus.on('countdownBeep', this.handleCountdownBeepEvent);
+    this.eventBus.on('nitroToggle', this.handleNitroToggleEvent);
+    this.eventBus.on('runEnded', this.handleRunEndedEvent);
 
     this.adaptive = new AdaptiveResolution(config, this.isTouchDevice);
     this.input = new InputManager({
       isTouchDevice: this.isTouchDevice,
       onConfirm: () => this.handleConfirm(),
+      onPause: () => this.handlePauseToggle(),
     });
     this.input.attach();
     this.touchController = this.input.touchController;
@@ -200,6 +217,7 @@ export class GameEngine implements GameBridge {
     });
 
     document.addEventListener('visibilitychange', this.handleVisibility);
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
 
     this.publish({
       phase: 'loading',
@@ -231,15 +249,24 @@ export class GameEngine implements GameBridge {
   }
 
   pause(): void {
-    this.rejectCommand('pause');
+    if (this.snapshot.phase !== 'playing') {
+      this.rejectCommand('pause');
+      return;
+    }
+    this.pauseRun();
   }
 
   resume(): void {
-    this.rejectCommand('resume');
+    if (this.snapshot.phase !== 'paused') {
+      this.rejectCommand('resume');
+      return;
+    }
+    this.beginResumeCountdown();
   }
 
   restartRun(): void {
-    if (this.snapshot.phase !== 'gameover') {
+    const phase = this.snapshot.phase;
+    if (phase !== 'gameover' && phase !== 'paused') {
       this.rejectCommand('restartRun');
       return;
     }
@@ -248,7 +275,7 @@ export class GameEngine implements GameBridge {
 
   returnToMenu(): void {
     const phase = this.snapshot.phase;
-    if (phase !== 'playing' && phase !== 'paused' && phase !== 'gameover') {
+    if (phase !== 'playing' && phase !== 'paused' && phase !== 'countdown' && phase !== 'gameover') {
       this.rejectCommand('returnToMenu');
       return;
     }
@@ -260,69 +287,67 @@ export class GameEngine implements GameBridge {
     this.autoQualityStep = 0;
     this.lastAutoStepElapsed = -10;
     this.applyEffectiveProfile(resolveGraphicsProfile(setting, this.isTouchDevice));
-    const save: SaveDataV1 = {
-      ...this.snapshot.save,
-      settings: { ...this.snapshot.save.settings, graphicsProfile: setting },
-    };
+    const save = this.updateSave({
+      settings: { ...this.saveManager.save.settings, graphicsProfile: setting },
+    });
     this.publish({ save, notice: null });
   }
 
   setVolumes(volumes: Partial<Volumes>): void {
-    const current = this.snapshot.save.settings.volumes;
+    const current = this.saveManager.save.settings.volumes;
     const merged: Volumes = {
       master: clamp(volumes.master ?? current.master, 0, 1),
       music: clamp(volumes.music ?? current.music, 0, 1),
       sfx: clamp(volumes.sfx ?? current.sfx, 0, 1),
     };
-    this.publish({
-      save: {
-        ...this.snapshot.save,
-        settings: { ...this.snapshot.save.settings, volumes: merged },
-      },
+    const save = this.updateSave({
+      settings: { ...this.saveManager.save.settings, volumes: merged },
     });
+    this.audio.setVolumes(merged);
+    this.publish({ save });
   }
 
   setReducedFlash(enabled: boolean): void {
     this.reducedFlash = enabled;
     this.police.setReducedFlash(enabled);
-    this.publish({
-      save: {
-        ...this.snapshot.save,
-        settings: { ...this.snapshot.save.settings, reducedFlash: enabled },
-      },
+    const save = this.updateSave({
+      settings: { ...this.saveManager.save.settings, reducedFlash: enabled },
     });
+    this.publish({ save });
   }
 
   resetSaveData(): void {
-    this.reducedFlash = false;
-    this.police.setReducedFlash(false);
+    const save = this.saveManager.reset();
+    this.reducedFlash = save.settings.reducedFlash;
+    this.police.setReducedFlash(this.reducedFlash);
     this.profileSetting = 'auto';
     this.autoQualityStep = 0;
     this.lastAutoStepElapsed = -10;
     this.applyEffectiveProfile(resolveGraphicsProfile('auto', this.isTouchDevice));
-    this.publish({ save: createDefaultSave(), notice: null });
+    this.audio.setVolumes(save.settings.volumes);
+    this.saveManager.flush();
+    this.publish({ save, notice: null });
   }
 
   markHowToPlaySeen(): void {
-    if (this.snapshot.save.flags.howToPlaySeen) return;
-    this.publish({
-      save: {
-        ...this.snapshot.save,
-        flags: { ...this.snapshot.save.flags, howToPlaySeen: true },
-      },
+    if (this.saveManager.save.flags.howToPlaySeen) return;
+    const save = this.updateSave({
+      flags: { ...this.saveManager.save.flags, howToPlaySeen: true },
     });
+    this.publish({ save });
   }
 
-  setOrientationPaused(_paused: boolean): void {
-    // Wired to touch controls in Phase 8.
+  setOrientationPaused(paused: boolean): void {
+    if (paused && this.snapshot.phase === 'playing') this.pauseRun();
   }
 
   unlockAudio(): void {
-    // Audio starts in Phase 7.
+    this.audio.unlock();
   }
 
   uiClick(): void {
-    // UI sounds start in Phase 7.
+    this.audio.unlock();
+    this.audio.playUiClick();
   }
 
   getTouchController(): TouchInputController {
@@ -337,6 +362,11 @@ export class GameEngine implements GameBridge {
   /** Developer-only police spawn counters, read by the Phase 5 debug checks. */
   getPoliceDebug(): PoliceDebugInfo {
     return this.police.getDebugInfo();
+  }
+
+  /** Developer-only audio state for the Phase 7 browser checks. */
+  getAudioDebug(): { initialized: boolean; running: boolean } {
+    return { initialized: this.audio.isInitialized, running: this.audio.isRunning };
   }
 
   /** Developer-only state dump for scripted browser checks (near misses, police states). */
@@ -395,6 +425,9 @@ export class GameEngine implements GameBridge {
     if (this.disposed) return;
     this.disposed = true;
     document.removeEventListener('visibilitychange', this.handleVisibility);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    this.saveManager.dispose();
+    this.audio.dispose();
     this.loop.stop();
 
     if (import.meta.env.DEV) {
@@ -430,6 +463,8 @@ export class GameEngine implements GameBridge {
       this.menuAnchor += 40 * dt;
       this.highway.update(this.menuAnchor);
       this.simElapsed += dt;
+    } else if (phase === 'countdown') {
+      this.stepCountdown(dt);
     } else if (phase === 'playing') {
       this.stepPlaying(dt);
       this.simElapsed += dt;
@@ -437,7 +472,62 @@ export class GameEngine implements GameBridge {
     this.perfMonitor.recordSim(performance.now() - start);
   }
 
+  private stepCountdown(dt: number): void {
+    this.countdownTimer -= dt;
+    if (this.countdownTimer <= 0) {
+      this.countdownTimer = 0;
+      this.goCaptionTimer = BALANCE.run.goCaptionSeconds;
+      this.lastCountdownCaption = 'GO';
+      // Publish the phase first so buildHud() sees the new phase and shows "GO".
+      this.publish({ phase: 'playing' });
+      this.publish({ hud: this.buildHud() });
+      this.eventBus.emit('countdownBeep', { final: true });
+      return;
+    }
+    const caption = this.countdownCaption();
+    if (caption !== null && caption !== this.lastCountdownCaption) {
+      this.lastCountdownCaption = caption;
+      this.publish({ hud: this.buildHud() });
+      this.eventBus.emit('countdownBeep', { final: false });
+    }
+  }
+
+  private pauseRun(): void {
+    if (this.snapshot.phase !== 'playing') return;
+    this.input.clearAll();
+    this.currentInput.steer = 0;
+    this.currentInput.throttle = 0;
+    this.currentInput.brake = 0;
+    this.currentInput.nitro = false;
+    this.audio.setPaused(true);
+    this.publish({ phase: 'paused', hud: this.buildHud() });
+  }
+
+  private handlePauseToggle(): void {
+    const phase = this.snapshot.phase;
+    if (phase === 'playing') this.pauseRun();
+    else if (phase === 'paused') this.beginResumeCountdown();
+  }
+
+  private beginResumeCountdown(): void {
+    if (this.snapshot.phase !== 'paused') return;
+    this.audio.setPaused(false);
+    this.countdownTimer = BALANCE.run.resumeCountdownSeconds;
+    this.goCaptionTimer = 0;
+    this.lastCountdownCaption = null;
+    this.publish({ phase: 'countdown', hud: null });
+    this.publish({ hud: this.buildHud() });
+    const caption = this.countdownCaption();
+    if (caption !== null) {
+      this.lastCountdownCaption = caption;
+      this.eventBus.emit('countdownBeep', { final: false });
+    }
+  }
+
   private stepPlaying(dt: number): void {
+    if (this.goCaptionTimer > 0) {
+      this.goCaptionTimer = Math.max(0, this.goCaptionTimer - dt);
+    }
     const wasEnding = this.ending;
     const simDt = wasEnding ? dt * BALANCE.run.slowMotionSpeed : dt;
     if (wasEnding) {
@@ -457,10 +547,13 @@ export class GameEngine implements GameBridge {
     const previousPlayerS = body.s;
     const result = this.player.step(simDt, this.currentInput);
     if (result.edgeSide !== 0) {
+      this.edgeScrapeStrength = clamp(body.speed / BALANCE.player.topSpeed, 0, 1);
       this.eventBus.emit('edgeScrape', {
         side: result.edgeSide,
-        strength: clamp(body.speed / BALANCE.player.topSpeed, 0, 1),
+        strength: this.edgeScrapeStrength,
       });
+    } else {
+      this.edgeScrapeStrength = 0;
     }
     if (result.nitroStarted) this.eventBus.emit('nitroToggle', { active: true });
     if (result.nitroEnded) this.eventBus.emit('nitroToggle', { active: false });
@@ -518,11 +611,15 @@ export class GameEngine implements GameBridge {
   private finalizeRun(): void {
     this.ending = false;
     this.slowMoTimer = 0;
+    this.edgeScrapeStrength = 0;
     this.input.clearAll();
-    const summary = this.score.buildSummary(this.snapshot.save.stats.bestScore);
+    const summary = this.score.buildSummary(this.saveManager.save.stats.bestScore);
+    const save = this.saveManager.applyRunSummary(summary);
+    this.saveManager.flush();
     this.publish({
       phase: 'gameover',
       runSummary: summary,
+      save,
       hud: this.buildHud(),
       notice: null,
     });
@@ -530,17 +627,32 @@ export class GameEngine implements GameBridge {
 
   private readonly handleNearMiss = (side: -1 | 1, x: number, z: number): void => {
     this.score.handleNearMiss();
+    this.audio.playNearMiss(side);
     this.eventBus.emit('nearMiss', { side, x, z });
   };
 
   private readonly handlePlayerHitEvent = (event: GameplayEvents['playerHit']): void => {
     this.score.handlePlayerHit(event.kind, event.damaged);
+    this.audio.playHit(event.strength, event.kind);
     if (event.strength > 0.2) this.rig.shake(event.strength * 0.8);
   };
 
   private readonly handlePoliceDisabledEvent = (event: GameplayEvents['policeDisabled']): void => {
     this.score.handlePoliceDisabled();
+    this.audio.playTakedown();
     this.eventBus.emit('takedown', { x: event.x, z: event.z });
+  };
+
+  private readonly handleCountdownBeepEvent = (event: GameplayEvents['countdownBeep']): void => {
+    this.audio.playCountdownBeep(event.final);
+  };
+
+  private readonly handleNitroToggleEvent = (event: GameplayEvents['nitroToggle']): void => {
+    if (event.active) this.audio.playNitroStart();
+  };
+
+  private readonly handleRunEndedEvent = (): void => {
+    this.audio.playGameOver();
   };
 
   private readonly handleCollisionSparksEvent = (
@@ -572,8 +684,15 @@ export class GameEngine implements GameBridge {
       activePolice: this.police.activeCount,
       bestScore: this.snapshot.save.stats.bestScore,
       popups: this.score.activePopups(),
-      countdown: null,
+      countdown: this.countdownCaption(),
     };
+  }
+
+  private countdownCaption(): string | null {
+    const phase = this.snapshot.phase;
+    if (phase === 'countdown') return String(Math.max(1, Math.ceil(this.countdownTimer)));
+    if (phase === 'playing' && this.goCaptionTimer > 0) return 'GO';
+    return null;
   }
 
   private resetRunState(): void {
@@ -582,6 +701,11 @@ export class GameEngine implements GameBridge {
     this.gameOverBlend = 0;
     this.hudStepCounter = 0;
     this.menuAnchor = 0;
+    this.countdownTimer = 0;
+    this.goCaptionTimer = 0;
+    this.lastCountdownCaption = null;
+    this.edgeScrapeStrength = 0;
+    this.audio.setPaused(false);
     this.director.reset();
     this.traffic.reset();
     this.police.reset();
@@ -600,12 +724,20 @@ export class GameEngine implements GameBridge {
   private beginRun(): void {
     this.player.reset();
     this.resetRunState();
-    this.publish({ phase: 'playing', hud: this.buildHud(), runSummary: null, notice: null });
+    this.countdownTimer = BALANCE.run.countdownSeconds;
+    this.publish({ phase: 'countdown', hud: null, runSummary: null, notice: null });
+    this.publish({ hud: this.buildHud() });
+    const caption = this.countdownCaption();
+    if (caption !== null) {
+      this.lastCountdownCaption = caption;
+      this.eventBus.emit('countdownBeep', { final: false });
+    }
   }
 
   private enterMenu(): void {
     this.player.reset();
     this.resetRunState();
+    this.audio.setPaused(false);
     this.rig.snapToMenu();
     this.publish({ phase: 'menu', hud: null, runSummary: null, notice: null });
   }
@@ -613,6 +745,11 @@ export class GameEngine implements GameBridge {
   private handleConfirm(): void {
     const phase = this.snapshot.phase;
     if (phase === 'menu' || phase === 'gameover') this.beginRun();
+    else if (phase === 'paused') this.beginResumeCountdown();
+  }
+
+  private updateSave(patch: Partial<SaveDataV1>): SaveDataV1 {
+    return this.saveManager.update(patch);
   }
 
   private renderFrame(alpha: number, frameDeltaMs: number): void {
@@ -675,6 +812,7 @@ export class GameEngine implements GameBridge {
     this.sky.update(this.rig.camera.position);
     this.lighting.update(0);
 
+    this.updateAudio(dtSec, phase);
     this.renderer.render(this.scene, this.rig.camera);
 
     const adaptiveResult = this.adaptive.sample(frameDeltaMs, dtSec, inRun);
@@ -802,13 +940,50 @@ export class GameEngine implements GameBridge {
     this.rig.setAspect(width / height);
   };
 
+  private updateAudio(
+    dtSec: number,
+    phase: GameSnapshot['phase'],
+  ): void {
+    if (!this.audio.isInitialized) return;
+    const body = this.player.body;
+    let nearestDistance: number | null = null;
+    let nearestX = 0;
+    for (const view of this.police.views) {
+      if (!view.active) continue;
+      const distance = Math.abs(view.s - body.s);
+      if (nearestDistance === null || distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestX = view.x - body.x;
+      }
+    }
+    this.audio.update(dtSec, {
+      mode:
+        phase === 'boot' || phase === 'loading'
+          ? 'menu'
+          : phase,
+      speedKmh: msToKmh(body.speed),
+      throttle: this.currentInput.throttle,
+      nitroActive: this.player.nitroActive,
+      edgeScrape: this.edgeScrapeStrength,
+      nearestPoliceDistance: nearestDistance,
+      nearestPoliceX: nearestX,
+    });
+  }
+
+  private readonly handleBeforeUnload = (): void => {
+    this.saveManager.flush();
+  };
+
   private readonly handleVisibility = (): void => {
     if (this.disposed) return;
     if (document.hidden) {
+      if (this.snapshot.phase === 'playing') this.pauseRun();
       this.loop.stop();
       this.perfMonitor.resetWindow();
+      this.audio.suspend();
     } else {
       this.loop.start();
+      this.audio.resumeContext();
     }
   };
 

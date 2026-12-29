@@ -8,7 +8,7 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
 ## Status
 
-**Phase 6 — Visual assets and effects: complete. Phase 7 is in progress.**
+**Phase 7 — Game systems and interface: complete. Phase 8 is in progress.**
 
 The project is in active development. The playable V1 is built phase by phase according to
 `docs/DEVELOPMENT_ROADMAP.md`. Latest status is recorded at the end of this file.

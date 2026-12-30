@@ -12,6 +12,22 @@ export interface VehicleVisualState {
   damage?: number;
 }
 
+/** Shared visual interface for the player car (procedural fallback or loaded GLB). */
+export interface PlayerVisual {
+  readonly root: THREE.Group;
+  update(
+    dt: number,
+    alpha: number,
+    previousX: number,
+    x: number,
+    state: VehicleVisualState,
+  ): void;
+  reset(): void;
+  setBlobVisible(visible: boolean): void;
+  setNight(factor: number): void;
+  dispose(): void;
+}
+
 export interface VehicleVisualParts {
   paintGeometry: THREE.BufferGeometry;
   detailGeometry?: THREE.BufferGeometry | null;

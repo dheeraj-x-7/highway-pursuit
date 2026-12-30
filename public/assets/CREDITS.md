@@ -1,21 +1,36 @@
 # Highway Pursuit — Asset Credits
 
-V1 uses original art and audio made for this project. No third-party models, textures,
-music tracks or sound effects are included.
+Most art and all audio are original work made for this project. One third-party 3D model
+is shipped under CC-BY-4.0. Full licence records are in `docs/ASSET_LICENSES.md`.
+
+## Third-party model (CC-BY-4.0)
+
+- **Player car "Pursuit GT"** — `public/assets/models/player_pursuit_gt.glb`.
+  Based on "CarConcept" from the Khronos glTF-Sample-Assets project:
+  https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept
+  Licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0).
+  The original concept car was created by **Unity Fan** (public domain / CC0) and was
+  optimised and converted to glTF by the Khronos glTF-Sample-Assets contributors.
+  Modifications for Highway Pursuit: removed interior and unseen parts, removed all
+  textures and Khronos logos, straightened and grounded the wheels, rotated front to −Z,
+  merged by material, and re-materialled in engine. The modified model stays under
+  CC-BY-4.0. The source licence excludes Khronos logos and trademarks; none are shipped.
+  Khronos does not endorse this project.
 
 ## 3D art and effects (original, procedural)
 
-All 3D visuals are generated in code at runtime with Three.js geometry and shaders:
-
-- Player car "Pursuit GT": `src/game/vehicles/VehicleFactory.ts`
-- Police interceptor: `src/game/vehicles/PoliceFactory.ts`
+- Player car fallback "Pursuit GT": `src/game/vehicles/VehicleFactory.ts`
+- Police interceptor: `src/game/vehicles/PoliceFactory.ts` (smooth lofted body, push bar,
+  spotlights, light bar; original canvas "POLICE" door livery in `vehicleTextures.ts`)
 - Traffic sedan, van and box truck: `src/game/vehicles/TrafficFactory.ts`
-- Highway segments, lane paint, barriers, guardrails, lamps, signs, trees, hills:
-  `src/game/world/SceneryFactory.ts`
+- Highway segments, lane paint, Jersey barrier, guardrails, lamps, signs, billboards,
+  overpasses, buildings, trees, bushes, rocks: `src/game/world/SceneryFactory.ts`
+- Smooth mountain ranges: `src/game/world/mountains.ts`
+- Procedural canvas textures (asphalt map/roughness/normal, ground, facade + night-window
+  atlas, sign atlas, billboard atlas, light pool, scuff, crack):
+  `src/game/world/sceneryTextures.ts` and `src/game/vehicles/vehicleTextures.ts`
 - Sky dome shader: `src/game/render/SkyDome.ts`
 - Environment map (procedural PMREM gradient sky): `src/game/render/EnvironmentMap.ts`
-- Procedural canvas textures (asphalt, roughness, ground, light pool, scuff, crack):
-  `src/game/vehicles/vehicleTextures.ts`
 - Time-of-day palettes: `src/game/config/timeOfDay.ts`
 - Particle effects (sparks, nitro flames, smoke, siren glow):
   `src/game/systems/ParticleSystem.ts`

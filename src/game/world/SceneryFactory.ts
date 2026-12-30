@@ -1,13 +1,18 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BALANCE } from '../config/balance';
 import { VISUAL } from '../config/visuals';
+import { createLightPoolTexture } from '../vehicles/vehicleTextures';
+import { createMountainRangeGeometry } from './mountains';
 import {
-  createAsphaltRoughness,
-  createAsphaltTexture,
-  createGroundTexture,
-  createLightPoolTexture,
-} from '../vehicles/vehicleTextures';
+  createAsphaltMap,
+  createAsphaltNormalMap,
+  createAsphaltRoughnessMap,
+  createBillboardTexture,
+  createFacadeTextures,
+  createGroundMap,
+  createSignTexture,
+} from './sceneryTextures';
 
 /** Lane dash repeat distance. Must divide the 100 m segment length for seamless joins. */
 export const DASH_PERIOD = 10;
@@ -22,14 +27,18 @@ export const LAMP_POSITIONS: ReadonlyArray<readonly [number, number]> = [
 
 const POLE = '#5B5F66';
 const TRUNK = '#5B4636';
-const SIGN_GREEN = '#1E6B4E';
-const SIGN_BLUE = '#1F4E8C';
-const SIGN_WHITE = '#F2F4F7';
 const SIGN_FRAME = '#6E747D';
 const POST = '#7C8087';
 const CONCRETE_DARK = '#6F7277';
 const ROCK = '#7D7A74';
-const BUILDING_SHADE = '#5A6782';
+
+function hash01(i: number, seed: number): number {
+  let h = Math.imul((i + 1) ^ Math.imul(seed + 1, 2654435761), 2246822519);
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
 
 function colorize(
   source: THREE.BufferGeometry,
@@ -103,16 +112,76 @@ function cylinder(
   return colorize(geometry, color);
 }
 
-function blob(
+/** Thin bar between two points in the XY plane at a fixed z (lamp arms, braces). */
+function beamXY(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  z: number,
+  thickness: number,
+  color: THREE.ColorRepresentation,
+  depth = thickness,
+): THREE.BufferGeometry {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const geometry = new THREE.BoxGeometry(Math.hypot(dx, dy), thickness, depth);
+  geometry.rotateZ(Math.atan2(dy, dx));
+  geometry.translate((x1 + x2) / 2, (y1 + y2) / 2, z);
+  return colorize(geometry, color);
+}
+
+/** Thin round limb between two 3D points (tree branches). */
+function limb(
+  x1: number,
+  y1: number,
+  z1: number,
+  x2: number,
+  y2: number,
+  z2: number,
+  radius: number,
+  color: THREE.ColorRepresentation,
+): THREE.BufferGeometry {
+  const from = new THREE.Vector3(x1, y1, z1);
+  const to = new THREE.Vector3(x2, y2, z2);
+  const direction = to.clone().sub(from);
+  const geometry = new THREE.CylinderGeometry(radius * 0.65, radius, direction.length(), 6);
+  geometry.applyQuaternion(
+    new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize()),
+  );
+  geometry.translate((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
+  return colorize(geometry, color);
+}
+
+/**
+ * Smooth organic blob (welded icosahedron with seeded radial jitter). Used for broadleaf
+ * canopies, bushes and rocks so they do not read as perfect spheres or cones.
+ */
+function organicBlob(
   radius: number,
   x: number,
   y: number,
   z: number,
   color: THREE.ColorRepresentation,
-  detail = 0,
+  seed: number,
+  detail = 1,
+  flatten = 0.85,
 ): THREE.BufferGeometry {
-  const geometry = new THREE.IcosahedronGeometry(radius, detail);
+  const raw = new THREE.IcosahedronGeometry(radius, detail);
+  const geometry = mergeVertices(raw, 1e-4);
+  raw.dispose();
+  const positions = geometry.getAttribute('position');
+  for (let i = 0; i < positions.count; i++) {
+    const jitter = 0.8 + hash01(i * 7 + seed * 131, seed) * 0.38;
+    positions.setXYZ(
+      i,
+      positions.getX(i) * jitter,
+      positions.getY(i) * jitter * flatten,
+      positions.getZ(i) * jitter,
+    );
+  }
   geometry.translate(x, y, z);
+  geometry.computeVertexNormals();
   return colorize(geometry, color);
 }
 
@@ -134,63 +203,117 @@ export function createPaintGeometry(): THREE.BufferGeometry {
   for (const x of [-dividerX, dividerX]) {
     for (let i = 0; i < dashCount; i++) {
       const z = -(i * DASH_PERIOD + DASH_PERIOD / 2);
-      parts.push(box(0.16, 0.014, DASH_LENGTH, x, 0.007, z, VISUAL.lanePaint));
+      parts.push(box(0.16, 0.012, DASH_LENGTH, x, 0.012, z, VISUAL.lanePaint));
     }
   }
   const edgeX = road.asphaltWidth / 2 - 0.35;
   for (const x of [-edgeX, edgeX]) {
-    parts.push(box(0.18, 0.014, length, x, 0.007, -length / 2, VISUAL.lanePaint));
+    parts.push(box(0.18, 0.012, length, x, 0.012, -length / 2, VISUAL.lanePaint));
   }
   return mergeParts(parts);
 }
 
-/** Barriers, W-beam guardrails, posts and expansion joints. Constant along the 100 m. */
+/** Extrudes a CCW (x, y) profile along z from 0 to -length with flat face normals. */
+function prismAlongZ(
+  profile: ReadonlyArray<readonly [number, number]>,
+  length: number,
+  offsetX: number,
+  color: THREE.ColorRepresentation,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const count = profile.length;
+  const px = (index: number) => profile[index][0] + offsetX;
+  const py = (index: number) => profile[index][1];
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    const ax = px(i);
+    const ay = py(i);
+    const bx = px(j);
+    const by = py(j);
+    // Side quad: outward normal follows the CCW profile.
+    positions.push(
+      ax, ay, 0,
+      ax, ay, -length,
+      bx, by, -length,
+      ax, ay, 0,
+      bx, by, -length,
+      bx, by, 0,
+    );
+  }
+  // End caps as fans.
+  for (let i = 1; i < count - 1; i++) {
+    positions.push(px(0), py(0), 0, px(i), py(i), 0, px(i + 1), py(i + 1), 0);
+    positions.push(px(0), py(0), -length, px(i + 1), py(i + 1), -length, px(i), py(i), -length);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return colorize(geometry, color);
+}
+
+/** Barriers, W-beam guardrails, posts, median profile and expansion joints. */
 export function createStructuresGeometry(): THREE.BufferGeometry {
   const length = BALANCE.road.segmentLength;
   const half = roadHalfWidth();
   const parts: THREE.BufferGeometry[] = [];
 
-  // Left concrete median barrier with a metal top rail and expansion joints.
+  // Left Jersey-profile concrete median barrier with steel top rail and expansion joints.
   const barrierX = -(half + 0.35);
-  parts.push(box(0.7, 0.95, length, barrierX, 0.475, -length / 2, VISUAL.concreteBarrier));
-  parts.push(box(0.86, 0.08, length, barrierX, 1.0, -length / 2, VISUAL.guardrailMetal));
-  parts.push(box(0.74, 0.2, length, barrierX, 0.1, -length / 2, CONCRETE_DARK));
+  const jerseyProfile: ReadonlyArray<readonly [number, number]> = [
+    [-0.38, 0.0],
+    [0.38, 0.0],
+    [0.36, 0.12],
+    [0.23, 0.36],
+    [0.2, 0.82],
+    [0.28, 0.9],
+    [0.28, 1.0],
+    [-0.28, 1.0],
+    [-0.28, 0.9],
+    [-0.2, 0.82],
+    [-0.23, 0.36],
+    [-0.36, 0.12],
+  ];
+  parts.push(prismAlongZ(jerseyProfile, length, barrierX, VISUAL.concreteBarrier));
+  parts.push(box(0.72, 0.07, length, barrierX, 1.035, -length / 2, VISUAL.guardrailMetal));
+  parts.push(box(0.5, 0.06, length, barrierX, 1.085, -length / 2, POST));
   for (let i = 0; i < length / 10; i++) {
-    parts.push(box(0.72, 0.9, 0.06, barrierX, 0.48, -(i * 10 + 5), CONCRETE_DARK));
+    parts.push(box(0.62, 0.52, 0.05, barrierX, 0.42, -(i * 10 + 5), CONCRETE_DARK));
+    parts.push(box(0.5, 0.3, 0.04, barrierX, 0.93, -(i * 10 + 5), '#A4A7AC'));
   }
 
   // Right W-beam guardrail: two rails with a shadow gap, backed by posts every 4 m.
   const railX = half + 0.3;
-  parts.push(box(0.09, 0.16, length, railX, 0.78, -length / 2, VISUAL.guardrailMetal));
-  parts.push(box(0.09, 0.16, length, railX, 0.56, -length / 2, VISUAL.guardrailMetal));
-  parts.push(box(0.05, 0.09, length, railX + 0.04, 0.67, -length / 2, POST));
+  parts.push(box(0.09, 0.17, length, railX, 0.79, -length / 2, VISUAL.guardrailMetal));
+  parts.push(box(0.09, 0.17, length, railX, 0.55, -length / 2, VISUAL.guardrailMetal));
+  parts.push(box(0.05, 0.1, length, railX + 0.035, 0.67, -length / 2, POST));
+  parts.push(box(0.045, 0.05, length, railX - 0.03, 0.79, -length / 2, '#E1E4E8'));
   const postCount = length / 4;
   for (let i = 0; i < postCount; i++) {
     const z = -(i * 4 + 2);
-    parts.push(box(0.13, 0.92, 0.13, railX + 0.09, 0.46, z, POST));
-    // Diagonal brace block.
-    parts.push(box(0.14, 0.1, 0.2, railX + 0.08, 0.5, z, CONCRETE_DARK));
+    parts.push(box(0.14, 0.94, 0.14, railX + 0.1, 0.47, z, POST));
+    parts.push(box(0.16, 0.1, 0.22, railX + 0.08, 0.5, z, CONCRETE_DARK));
+    parts.push(box(0.2, 0.05, 0.2, railX + 0.1, 0.96, z, '#8C9096'));
   }
   // Right shoulder concrete kerb.
   parts.push(box(0.3, 0.16, length, half + 0.15, 0.08, -length / 2, VISUAL.concreteBarrier));
   return mergeParts(parts);
 }
 
-/** Emissive details shared by all segments: lamp heads and reflector posts. */
+/** Emissive details shared by all segments: lamp lenses and reflector posts. */
 export function createEmissiveGeometry(): THREE.BufferGeometry {
   const length = BALANCE.road.segmentLength;
   const half = roadHalfWidth();
   const parts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < length / 50; i++) {
     const z = -(i * 50 + 25);
-    parts.push(box(0.95, 0.1, 0.34, 4.6, 8.0, z, VISUAL.streetlight));
+    parts.push(box(0.86, 0.08, 0.3, 4.6, 8.56, z, VISUAL.streetlight));
   }
   const barrierX = -(half + 0.35);
   const railX = half + 0.3;
   for (let i = 0; i < length / 12.5; i++) {
     const z = -(i * 12.5 + 6.25);
-    parts.push(box(0.16, 0.1, 0.14, barrierX, 1.09, z, '#FFB347'));
-    parts.push(box(0.12, 0.12, 0.1, railX - 0.02, 0.92, z, VISUAL.lanePaint));
+    parts.push(box(0.16, 0.1, 0.14, barrierX, 1.115, z, '#FFB347'));
+    parts.push(box(0.12, 0.12, 0.1, railX - 0.02, 0.93, z, VISUAL.lanePaint));
   }
   return mergeParts(parts);
 }
@@ -201,10 +324,153 @@ export function createLightPoolGeometry(): THREE.BufferGeometry {
   for (const [x, z] of LAMP_POSITIONS) {
     const plane = new THREE.PlaneGeometry(13, 22);
     plane.rotateX(-Math.PI / 2);
-    plane.translate(x - 0.7, 0.035, z);
+    plane.translate(x - 0.7, 0.04, z);
     parts.push(plane);
   }
   return mergeParts(parts);
+}
+
+// ---------------------------------------------------------------------------
+// Vegetation and rocks
+// ---------------------------------------------------------------------------
+
+const FOLIAGE = ['#3F5535', '#4A5D3A', '#55683F', '#394C39', '#4E6339'] as const;
+const PINE_TINTS = ['#33482F', '#3C5234', '#455C39'] as const;
+const BUSH_TINTS = ['#4C5C3A', '#56683F', '#445338'] as const;
+
+function addPine(
+  parts: THREE.BufferGeometry[],
+  x: number,
+  z: number,
+  s: number,
+  seed: number,
+): void {
+  const tint = PINE_TINTS[seed % PINE_TINTS.length];
+  parts.push(cylinder(0.17 * s, 2.4 * s, x, 1.2 * s, z, TRUNK, 6, 0.09 * s));
+  const tiers = 5;
+  for (let i = 0; i < tiers; i++) {
+    const t = i / (tiers - 1);
+    const y = (1.95 + i * 1.06) * s;
+    const radius = (1.72 - t * 1.24) * s * (0.9 + hash01(i + seed, 5) * 0.24);
+    const height = (1.85 - t * 0.3) * s;
+    const geo = new THREE.ConeGeometry(radius, height, 8);
+    geo.scale(
+      1 + (hash01(i + seed, 8) - 0.5) * 0.22,
+      1,
+      1 + (hash01(i + seed, 9) - 0.5) * 0.22,
+    );
+    geo.rotateY(hash01(i + seed, 12) * Math.PI * 2);
+    geo.translate(
+      x + (hash01(i + seed, 14) - 0.5) * 0.22 * s,
+      y,
+      z + (hash01(i + seed, 15) - 0.5) * 0.22 * s,
+    );
+    // Lower tiers are darker; upper tiers catch more light.
+    const colour = i % 2 === 0 ? tint : FOLIAGE[(seed + i) % FOLIAGE.length];
+    parts.push(colorize(geo, colour));
+  }
+}
+
+function addBroadleaf(
+  parts: THREE.BufferGeometry[],
+  x: number,
+  z: number,
+  s: number,
+  seed: number,
+): void {
+  parts.push(cylinder(0.23 * s, 2.4 * s, x, 1.2 * s, z, TRUNK, 7, 0.13 * s));
+  const tint = FOLIAGE[seed % FOLIAGE.length];
+  const blobs: Array<[number, number, number, number, number]> = [
+    [0, 4.2, 0, 1.72, 1],
+    [1.15, 3.65, 0.45, 1.28, 1],
+    [-1.1, 3.8, -0.4, 1.22, 1],
+    [0.35, 5.25, -0.25, 1.28, 1],
+    [-0.5, 3.35, 1.05, 1.0, 0],
+    [0.6, 3.5, -1.05, 0.95, 0],
+    [-0.85, 4.85, 0.75, 1.05, 0],
+  ];
+  for (let i = 0; i < blobs.length; i++) {
+    const [ox, oy, oz, radius, detail] = blobs[i];
+    const jx = (hash01(i + seed, 21) - 0.5) * 0.5;
+    const jz = (hash01(i + seed, 22) - 0.5) * 0.5;
+    const bx = x + (ox + jx) * s;
+    const bz = z + (oz + jz) * s;
+    const by = oy * s;
+    if (i === 1) {
+      parts.push(limb(x, 2.0 * s, z, bx, by - 0.2 * s, bz, 0.1 * s, TRUNK));
+    } else if (i === 2) {
+      parts.push(limb(x, 1.9 * s, z, bx, by - 0.2 * s, bz, 0.09 * s, TRUNK));
+    }
+    const colour =
+      i === 3
+        ? FOLIAGE[(seed + 2) % FOLIAGE.length]
+        : i % 2 === 0
+          ? tint
+          : FOLIAGE[(seed + i) % FOLIAGE.length];
+    parts.push(
+      organicBlob(radius * s * (0.9 + hash01(i + seed, 24) * 0.2), bx, by, bz, colour, seed * 13 + i, detail, 0.86),
+    );
+  }
+}
+
+function addBush(
+  parts: THREE.BufferGeometry[],
+  x: number,
+  z: number,
+  scale: number,
+  seed = 1,
+): void {
+  parts.push(
+    organicBlob(0.86 * scale, x, 0.52 * scale, z, BUSH_TINTS[seed % BUSH_TINTS.length], seed, 0, 0.72),
+  );
+  parts.push(
+    organicBlob(
+      0.58 * scale,
+      x + 0.74 * scale,
+      0.36 * scale,
+      z - 0.42 * scale,
+      BUSH_TINTS[(seed + 1) % BUSH_TINTS.length],
+      seed + 3,
+      0,
+      0.72,
+    ),
+  );
+  parts.push(
+    organicBlob(
+      0.46 * scale,
+      x - 0.55 * scale,
+      0.3 * scale,
+      z + 0.35 * scale,
+      BUSH_TINTS[(seed + 2) % BUSH_TINTS.length],
+      seed + 5,
+      0,
+      0.72,
+    ),
+  );
+  // Dry grass tufts around the bush.
+  for (let i = 0; i < 5; i++) {
+    const a = hash01(i + seed, 31) * Math.PI * 2;
+    const r = (0.8 + hash01(i + seed, 32) * 0.8) * scale;
+    const tuftX = x + Math.cos(a) * r;
+    const tuftZ = z + Math.sin(a) * r;
+    const h = (0.35 + hash01(i + seed, 33) * 0.35) * scale;
+    const geo = new THREE.ConeGeometry(0.13 * scale, h, 4);
+    geo.translate(tuftX, h / 2, tuftZ);
+    parts.push(colorize(geo, i % 2 === 0 ? '#76804E' : '#8A8255'));
+  }
+}
+
+function addRock(
+  parts: THREE.BufferGeometry[],
+  x: number,
+  z: number,
+  scale: number,
+  seed = 2,
+): void {
+  parts.push(organicBlob(0.66 * scale, x, 0.34 * scale, z, ROCK, seed, 1, 0.62));
+  parts.push(
+    organicBlob(0.4 * scale, x + 0.58 * scale, 0.22 * scale, z + 0.3 * scale, '#6A6762', seed + 7, 0, 0.66),
+  );
 }
 
 interface TreeSpec {
@@ -222,6 +488,7 @@ const TREES: ReadonlyArray<readonly TreeSpec[]> = [
     { x: 20, z: -90, scale: 1.15, kind: 'broad' },
     { x: -11.5, z: -34, scale: 1.1, kind: 'pine' },
     { x: -15, z: -66, scale: 1.2, kind: 'broad' },
+    { x: 24, z: -24, scale: 1.2, kind: 'pine' },
   ],
   [
     { x: 13, z: -14, scale: 0.95, kind: 'broad' },
@@ -230,6 +497,7 @@ const TREES: ReadonlyArray<readonly TreeSpec[]> = [
     { x: 17.5, z: -88, scale: 1.25, kind: 'broad' },
     { x: -12.5, z: -22, scale: 1.0, kind: 'broad' },
     { x: -17, z: -78, scale: 1.15, kind: 'pine' },
+    { x: -23, z: -48, scale: 1.1, kind: 'pine' },
   ],
   [
     { x: 14.5, z: -12, scale: 1.1, kind: 'pine' },
@@ -238,6 +506,7 @@ const TREES: ReadonlyArray<readonly TreeSpec[]> = [
     { x: 12.5, z: -84, scale: 1.0, kind: 'broad' },
     { x: -11, z: -48, scale: 1.05, kind: 'pine' },
     { x: -16.5, z: -14, scale: 1.2, kind: 'broad' },
+    { x: 25, z: -34, scale: 1.0, kind: 'broad' },
   ],
   [
     { x: 12, z: -24, scale: 1.2, kind: 'broad' },
@@ -246,6 +515,7 @@ const TREES: ReadonlyArray<readonly TreeSpec[]> = [
     { x: 21, z: -18, scale: 1.1, kind: 'broad' },
     { x: -13, z: -36, scale: 0.95, kind: 'pine' },
     { x: -18, z: -88, scale: 1.25, kind: 'broad' },
+    { x: 24, z: -68, scale: 1.05, kind: 'pine' },
   ],
   [
     { x: 15, z: -16, scale: 1.0, kind: 'pine' },
@@ -254,113 +524,141 @@ const TREES: ReadonlyArray<readonly TreeSpec[]> = [
     { x: 13.5, z: -92, scale: 1.1, kind: 'broad' },
     { x: -12, z: -58, scale: 1.15, kind: 'pine' },
     { x: -16, z: -24, scale: 1.0, kind: 'broad' },
+    { x: -22, z: -76, scale: 1.15, kind: 'broad' },
   ],
 ];
 
-const FOLIAGE = ['#3F5535', '#4A5D3A', '#55683F', '#3A4E3A'] as const;
-
-function addTree(parts: THREE.BufferGeometry[], spec: TreeSpec, index: number): void {
-  const s = spec.scale;
-  const foliage = FOLIAGE[index % FOLIAGE.length];
-  if (spec.kind === 'pine') {
-    parts.push(cylinder(0.16 * s, 1.5 * s, spec.x, 0.75 * s, spec.z, TRUNK, 6));
-    parts.push(cone(1.65 * s, 3.0 * s, spec.x, 2.85 * s, spec.z, foliage, 7));
-    parts.push(cone(1.25 * s, 2.6 * s, spec.x, 4.15 * s, spec.z, foliage, 7));
-    parts.push(cone(0.82 * s, 2.1 * s, spec.x, 5.35 * s, spec.z, foliage, 7));
-  } else {
-    parts.push(cylinder(0.2 * s, 2.0 * s, spec.x, 1.0 * s, spec.z, TRUNK, 6, 0.13 * s));
-    parts.push(blob(1.75 * s, spec.x, 3.0 * s, spec.z, foliage));
-    parts.push(blob(1.25 * s, spec.x + 1.1 * s, 2.55 * s, spec.z + 0.3 * s, foliage));
-    parts.push(blob(1.2 * s, spec.x - 1.0 * s, 2.7 * s, spec.z - 0.4 * s, foliage));
-    parts.push(blob(1.0 * s, spec.x + 0.2 * s, 3.95 * s, spec.z, FOLIAGE[(index + 1) % FOLIAGE.length]));
-  }
-}
-
-function addBush(parts: THREE.BufferGeometry[], x: number, z: number, scale: number): void {
-  parts.push(blob(0.8 * scale, x, 0.5 * scale, z, '#4C5C3A'));
-  parts.push(blob(0.55 * scale, x + 0.7 * scale, 0.35 * scale, z - 0.4 * scale, '#56683F'));
-}
-
-function addRock(parts: THREE.BufferGeometry[], x: number, z: number, scale: number): void {
-  const rock = blob(0.6 * scale, x, 0.32 * scale, z, ROCK);
-  parts.push(rock);
-  parts.push(blob(0.38 * scale, x + 0.55 * scale, 0.22 * scale, z + 0.3 * scale, '#6A6762'));
-}
+// ---------------------------------------------------------------------------
+// Roadside objects
+// ---------------------------------------------------------------------------
 
 function addLampPost(parts: THREE.BufferGeometry[], z: number): void {
   const x = 8.5;
-  parts.push(box(0.36, 0.5, 0.36, x, 0.25, z, POLE));
-  parts.push(cylinder(0.11, 8.2, x, 4.1, z, POLE, 8, 0.085));
+  parts.push(box(0.46, 0.5, 0.46, x, 0.25, z, '#4C5056'));
+  parts.push(box(0.34, 0.12, 0.34, x, 0.56, z, POLE));
+  parts.push(cylinder(0.085, 8.0, x, 4.55, z, POLE, 8, 0.075));
+  parts.push(box(0.16, 0.34, 0.06, x - 0.1, 0.95, z + 0.06, '#3F4349'));
   // Curved arm reaching over the right lane.
-  parts.push(box(4.4, 0.14, 0.16, x - 2.05, 8.2, z, POLE));
-  parts.push(box(0.5, 0.2, 0.5, 4.6, 8.08, z, '#3A3D42'));
+  parts.push(beamXY(8.5, 8.36, 7.3, 8.86, z, 0.11, POLE));
+  parts.push(beamXY(7.3, 8.86, 5.8, 8.97, z, 0.1, POLE));
+  parts.push(beamXY(5.8, 8.97, 4.96, 8.88, z, 0.09, POLE));
+  // Cobra-head housing around the glowing lens.
+  parts.push(box(1.08, 0.2, 0.44, 4.52, 8.76, z, '#34383E'));
+  parts.push(box(1.0, 0.06, 0.36, 4.55, 8.65, z, '#1E2125'));
 }
 
-function addOverheadSign(parts: THREE.BufferGeometry[], variant: number): void {
-  const z = variant % 2 === 0 ? -50 : -38;
-  parts.push(cylinder(0.16, 7.4, -8.4, 3.7, z, SIGN_FRAME, 8));
-  parts.push(cylinder(0.16, 7.4, 8.4, 3.7, z, SIGN_FRAME, 8));
-  parts.push(box(17.2, 0.3, 0.3, 0, 7.3, z, SIGN_FRAME));
-  parts.push(box(17.2, 0.2, 0.2, 0, 6.1, z, SIGN_FRAME));
-  const boardColor = variant === 3 ? SIGN_BLUE : SIGN_GREEN;
-  // Two boards across the carriageway.
-  for (const boardX of [-2.6, 3.0]) {
-    const boardY = 6.85;
-    const front = z + 0.24;
-    const w = 5.0;
-    parts.push(box(w, 1.75, 0.14, boardX, boardY, z + 0.16, boardColor));
-    parts.push(box(w - 0.22, 0.07, 0.02, boardX, boardY + 0.78, front, SIGN_WHITE));
-    parts.push(box(w - 0.22, 0.07, 0.02, boardX, boardY - 0.78, front, SIGN_WHITE));
-    parts.push(box(0.07, 1.58, 0.02, boardX - w / 2 + 0.14, boardY, front, SIGN_WHITE));
-    parts.push(box(0.07, 1.58, 0.02, boardX + w / 2 - 0.14, boardY, front, SIGN_WHITE));
-    parts.push(box(2.9, 0.17, 0.02, boardX - 0.5, boardY + 0.4, front, SIGN_WHITE));
-    parts.push(box(2.0, 0.17, 0.02, boardX - 0.95, boardY, front, SIGN_WHITE));
-    parts.push(box(1.3, 0.17, 0.02, boardX - 1.3, boardY - 0.4, front, SIGN_WHITE));
-    // Small arrow chevron.
-    parts.push(box(0.5, 0.12, 0.02, boardX + 1.5, boardY + 0.25, front, SIGN_WHITE));
-    parts.push(box(0.5, 0.12, 0.02, boardX + 1.6, boardY - 0.1, front, SIGN_WHITE));
+function addOverheadSign(
+  structures: THREE.BufferGeometry[],
+  signs: THREE.BufferGeometry[],
+  signTexture: boolean,
+  _variant: number,
+  z: number,
+): void {
+  for (const x of [-8.6, 8.6]) {
+    structures.push(cylinder(0.16, 7.6, x, 3.8, z, SIGN_FRAME, 8, 0.13));
+    structures.push(box(0.7, 0.4, 0.7, x, 0.2, z, CONCRETE_DARK));
+  }
+  structures.push(box(17.6, 0.26, 0.26, 0, 7.36, z, SIGN_FRAME));
+  structures.push(box(17.6, 0.2, 0.2, 0, 6.2, z, SIGN_FRAME));
+  // Diagonal truss braces.
+  for (const x of [-5.6, 0, 5.6]) {
+    structures.push(beamXY(x - 1.0, 6.2, x + 1.0, 7.36, z, 0.07, '#5E636B'));
+    structures.push(beamXY(x + 1.0, 6.2, x - 1.0, 7.36, z, 0.07, '#5E636B'));
+  }
+  // Green direction board, centre-left across the lanes.
+  structures.push(box(8.82, 2.08, 0.14, -0.4, 6.82, z + 0.07, '#3A3E44'));
+  structures.push(box(8.9, 0.1, 0.2, -0.4, 7.88, z + 0.08, SIGN_FRAME));
+  structures.push(box(8.9, 0.1, 0.2, -0.4, 5.76, z + 0.08, SIGN_FRAME));
+  // Textured sign faces live in the separate sign mesh so props never z-fight with them.
+  if (signTexture) {
+    signs.push(signQuad(8.7, 1.96, -0.4, 6.82, z + 0.15, 0.5, 1));
+    structures.push(box(3.5, 1.1, 0.14, 5.75, 6.5, z + 0.07, '#3A3E44'));
+    signs.push(signQuad(3.4, 1.0, 5.75, 6.5, z + 0.15, 0, 0.5));
   }
 }
 
-/** Overpass bridge crossing above the highway with piers and a side barrier. */
-function addOverpass(parts: THREE.BufferGeometry[], z: number): void {
+/** Overpass bridge crossing above the highway with piers, girders and a sign plate. */
+function addOverpass(
+  structures: THREE.BufferGeometry[],
+  signs: THREE.BufferGeometry[],
+  signTexture: boolean,
+  z: number,
+): void {
   const deckY = 7.6;
-  parts.push(box(46, 0.9, 5.4, 0, deckY, z, VISUAL.concreteBarrier));
-  parts.push(box(46, 0.35, 0.3, 0, deckY + 1.05, z - 2.55, '#A3A6AB'));
-  parts.push(box(46, 0.35, 0.3, 0, deckY + 1.05, z + 2.55, '#A3A6AB'));
-  parts.push(box(46, 0.5, 0.5, 0, deckY - 0.55, z - 2.4, CONCRETE_DARK));
-  parts.push(box(46, 0.5, 0.5, 0, deckY - 0.55, z + 2.4, CONCRETE_DARK));
+  structures.push(box(46, 0.7, 5.4, 0, deckY, z, VISUAL.concreteBarrier));
+  structures.push(box(46, 0.22, 0.3, 0, deckY + 1.06, z - 2.55, '#A3A6AB'));
+  structures.push(box(46, 0.22, 0.3, 0, deckY + 1.06, z + 2.55, '#A3A6AB'));
+  // Bridge parapet posts.
+  for (let x = -22; x <= 22; x += 2.75) {
+    structures.push(box(0.16, 0.5, 0.16, x, deckY + 0.86, z + 2.55, '#8E9298'));
+  }
+  // Girders and fascia beams under the deck.
+  for (const dz of [-2.2, 0, 2.2]) {
+    structures.push(box(46, 0.55, 0.42, 0, deckY - 0.55, z + dz, CONCRETE_DARK));
+  }
+  structures.push(box(46, 0.42, 0.36, 0, deckY - 0.38, z - 2.7, '#83868C'));
+  structures.push(box(46, 0.42, 0.36, 0, deckY - 0.38, z + 2.7, '#83868C'));
   // Piers outside the carriageway.
   for (const x of [-10.5, 10.5]) {
-    parts.push(box(1.4, deckY - 0.45, 1.6, x, (deckY - 0.45) / 2, z, VISUAL.concreteBarrier));
-    parts.push(box(2.1, 0.5, 2.3, x, 0.25, z, CONCRETE_DARK));
-    parts.push(box(2.4, 0.5, 2.4, x, deckY - 0.75, z, CONCRETE_DARK));
+    structures.push(box(1.5, deckY - 0.45, 1.7, x, (deckY - 0.45) / 2, z, VISUAL.concreteBarrier));
+    structures.push(box(2.2, 0.5, 2.4, x, 0.25, z, CONCRETE_DARK));
+    structures.push(box(2.6, 0.55, 2.7, x, deckY - 0.68, z, CONCRETE_DARK));
+    structures.push(box(0.08, deckY - 1.4, 0.08, x + 0.5, 3.7, z + 0.95, '#5D6066'));
   }
-  // Green direction sign mounted on the bridge face toward the player.
-  parts.push(box(5.4, 1.3, 0.12, 0, deckY + 1.75, z - 2.3, SIGN_GREEN));
-  parts.push(box(4.6, 0.14, 0.03, -0.2, deckY + 2.05, z - 2.38, SIGN_WHITE));
-  parts.push(box(3.2, 0.14, 0.03, -0.9, deckY + 1.65, z - 2.38, SIGN_WHITE));
-  parts.push(box(1.8, 0.14, 0.03, -1.6, deckY + 1.3, z - 2.38, SIGN_WHITE));
+  // Green direction sign mounted on the bridge face toward oncoming traffic (+Z).
+  structures.push(box(6.9, 1.75, 0.14, 0, deckY + 1.85, z + 2.78, '#3A3E44'));
+  structures.push(box(7.0, 0.12, 0.2, 0, deckY + 2.78, z + 2.8, SIGN_FRAME));
+  structures.push(box(7.0, 0.12, 0.2, 0, deckY + 0.92, z + 2.8, SIGN_FRAME));
+  if (signTexture) {
+    signs.push(signQuad(6.7, 1.62, 0, deckY + 1.85, z + 2.87, 0.5, 1));
+  }
 }
 
 function addUtilityPole(parts: THREE.BufferGeometry[], z: number): void {
   const x = 10.2;
-  parts.push(cylinder(0.11, 8.2, x, 4.1, z, '#6B5A4A', 6, 0.08));
-  parts.push(box(2.4, 0.12, 0.12, x, 7.5, z, '#6B5A4A'));
-  parts.push(box(1.8, 0.1, 0.1, x, 7.0, z, '#6B5A4A'));
-  // A simple transformer drum.
-  parts.push(cylinder(0.28, 0.6, x + 0.35, 6.55, z, '#5B5D62', 8));
+  parts.push(cylinder(0.13, 8.6, x, 4.3, z, '#6B5A4A', 7, 0.085));
+  parts.push(box(2.6, 0.13, 0.13, x, 7.85, z, '#6B5A4A'));
+  parts.push(box(2.0, 0.11, 0.11, x, 7.35, z, '#6B5A4A'));
+  for (const dx of [-1.1, -0.55, 0, 0.55, 1.1]) {
+    parts.push(cylinder(0.055, 0.16, x + dx, 8.0, z, '#C9CDD2', 6));
+  }
+  parts.push(cylinder(0.3, 0.68, x + 0.4, 6.7, z, '#5B5D62', 8));
 }
 
-function addBillboard(parts: THREE.BufferGeometry[], z: number): void {
+function addCallBox(parts: THREE.BufferGeometry[], z: number): void {
+  const x = 9.6;
+  parts.push(box(0.8, 0.18, 0.8, x, 0.09, z, CONCRETE_DARK));
+  parts.push(cylinder(0.08, 1.45, x, 0.9, z, '#5A5E64', 7));
+  parts.push(box(0.52, 0.86, 0.34, x, 1.95, z, '#D7A21C'));
+  parts.push(box(0.44, 0.4, 0.04, x, 2.06, z + 0.18, '#1F4E8C'));
+  parts.push(box(0.2, 0.24, 0.05, x, 2.06, z + 0.2, '#E8ECF2'));
+  parts.push(box(0.56, 0.1, 0.38, x, 2.42, z, '#2E3238'));
+}
+
+function addBillboard(
+  structures: THREE.BufferGeometry[],
+  billboards: THREE.BufferGeometry[],
+  adIndex: number,
+  z: number,
+  billboardTexture: boolean,
+): void {
   const x = 17.5;
-  parts.push(cylinder(0.22, 7.6, x - 1.8, 3.8, z, SIGN_FRAME, 8));
-  parts.push(cylinder(0.22, 7.6, x + 1.8, 3.8, z, SIGN_FRAME, 8));
-  parts.push(box(9.6, 4.2, 0.3, x, 6.4, z, '#1B1E24'));
-  parts.push(box(8.8, 3.4, 0.14, x, 6.4, z + 0.2, '#C75B35'));
-  parts.push(box(6.2, 0.5, 0.06, x - 0.6, 7.3, z + 0.29, SIGN_WHITE));
-  parts.push(box(4.4, 0.34, 0.06, x - 1.5, 6.5, z + 0.29, '#1B1E24'));
-  parts.push(box(5.4, 0.34, 0.06, x - 1.0, 5.7, z + 0.29, '#1B1E24'));
+  structures.push(cylinder(0.24, 8.4, x - 2.4, 4.2, z, SIGN_FRAME, 8, 0.18));
+  structures.push(cylinder(0.24, 8.4, x + 2.4, 4.2, z, SIGN_FRAME, 8, 0.18));
+  structures.push(box(3.4, 0.3, 0.24, x, 2.8, z, SIGN_FRAME));
+  // Backing panel and frame.
+  structures.push(box(9.94, 4.5, 0.32, x, 6.45, z, '#22262C'));
+  structures.push(box(10.1, 0.16, 0.44, x, 8.7, z, '#3A3E44'));
+  structures.push(box(10.1, 0.16, 0.44, x, 4.2, z, '#3A3E44'));
+  // Small catwalk and lamps along the top edge.
+  structures.push(box(9.0, 0.1, 0.5, x, 8.86, z + 0.35, '#3F4349'));
+  for (const dx of [-3.4, 0, 3.4]) {
+    structures.push(box(0.12, 0.5, 0.12, x + dx, 9.1, z + 0.6, '#33373D'));
+    structures.push(box(0.4, 0.16, 0.24, x + dx, 8.98, z + 0.76, '#262A2F'));
+  }
+  if (billboardTexture) {
+    billboards.push(signQuad(9.5, 4.14, x, 6.45, z + 0.18, adIndex === 0 ? 0.5 : 0, adIndex === 0 ? 1 : 0.55));
+  }
 }
 
 /** Variant props for one segment: lamps, trees, bushes and landmarks per variant. */
@@ -370,45 +668,133 @@ export function createPropVariant(variant: number, sparse: boolean): THREE.Buffe
   addLampPost(parts, -75);
   const trees = TREES[variant % TREES.length];
   const count = sparse ? Math.min(2, trees.length) : trees.length;
-  for (let i = 0; i < count; i++) addTree(parts, trees[i], i + variant);
+  for (let i = 0; i < count; i++) {
+    const tree = trees[i];
+    const seed = variant * 7 + i * 3 + 1;
+    if (tree.kind === 'pine') addPine(parts, tree.x, tree.z, tree.scale, seed);
+    else addBroadleaf(parts, tree.x, tree.z, tree.scale, seed);
+  }
   if (sparse) return mergeParts(parts);
 
-  // Landmarks and small scenery, one main landmark per variant.
-  switch (variant) {
+  const dummySigns: THREE.BufferGeometry[] = [];
+  const dummyBillboards: THREE.BufferGeometry[] = [];
+  switch (variant % 5) {
     case 0:
-      addOverheadSign(parts, variant);
-      addBush(parts, 10.5, -56, 1.1);
-      addBush(parts, -10.5, -18, 0.9);
-      addRock(parts, 13, -60, 1.0);
+      addOverheadSign(parts, dummySigns, false, variant, -44);
+      addBillboard(parts, dummyBillboards, 0, -70, false);
+      addBush(parts, 10.5, -56, 1.1, 3);
+      addBush(parts, -10.5, -18, 0.9, 5);
+      addRock(parts, 13, -60, 1.0, 4);
       break;
     case 1:
-      addOverpass(parts, -50);
-      addRock(parts, 12.5, -82, 1.2);
-      addBush(parts, 10.8, -14, 1.0);
+      addOverpass(parts, dummySigns, false, -50);
+      addRock(parts, 12.5, -82, 1.2, 6);
+      addBush(parts, 10.8, -14, 1.0, 2);
+      addBush(parts, -10.8, -80, 0.9, 7);
       break;
     case 2:
-      addOverheadSign(parts, variant);
+      addOverheadSign(parts, dummySigns, false, variant, -50);
       addUtilityPole(parts, -18);
       addUtilityPole(parts, -68);
-      addBush(parts, 10.5, -92, 1.2);
+      parts.push(box(2.6, 0.025, 0.025, 10.2, 7.95, -43, '#1A1B1E'));
+      addBush(parts, 10.5, -92, 1.2, 1);
+      addCallBox(parts, -34);
       break;
     case 3:
-      addBillboard(parts, -58);
-      addRock(parts, -11.5, -70, 1.1);
-      addBush(parts, 11, -22, 0.9);
+      addBillboard(parts, dummyBillboards, 1, -58, false);
+      addRock(parts, -11.5, -70, 1.1, 8);
+      addBush(parts, 11, -22, 0.9, 4);
+      addBush(parts, -10.6, -44, 1.0, 9);
       break;
     default:
-      addOverpass(parts, -50);
-      addOverheadSign(parts, 0);
-      addBush(parts, 10.6, -86, 1.0);
-      addRock(parts, 14, -30, 0.9);
+      addOverpass(parts, dummySigns, false, -50);
+      addOverheadSign(parts, dummySigns, false, 0, -86);
+      addBush(parts, 10.6, -86, 1.0, 6);
+      addRock(parts, 14, -30, 0.9, 2);
       break;
   }
-  // A few extra bushes close to the guardrail on every dense variant.
-  addBush(parts, 10.4, -40, 0.85);
-  addBush(parts, -10.6, -84, 0.8);
+  // A few extra bushes and rocks close to the guardrail on every dense variant.
+  addBush(parts, 10.4, -40, 0.85, variant + 2);
+  addBush(parts, -10.6, -84, 0.8, variant + 5);
+  addRock(parts, 12.2, -34, 0.8, variant + 9);
   return mergeParts(parts);
 }
+
+// ---------------------------------------------------------------------------
+// Textured signs and billboards
+// ---------------------------------------------------------------------------
+
+function mapQuadUV(geometry: THREE.BufferGeometry, u0: number, v0: number, u1: number, v1: number): void {
+  const uv = geometry.getAttribute('uv');
+  if (!uv) return;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+  }
+  uv.needsUpdate = true;
+}
+
+/** Textured quad in the XY plane at z, facing +Z (toward the player). */
+function signQuad(
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  z: number,
+  vStart: number,
+  vEnd: number,
+): THREE.BufferGeometry {
+  const geometry = new THREE.PlaneGeometry(width, height);
+  mapQuadUV(geometry, 0, vStart, 1, vEnd);
+  geometry.translate(x, y, z);
+  return geometry;
+}
+
+function buildSignGeometry(variant: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  switch (variant % 5) {
+    case 0:
+      addOverheadSign([], parts, true, variant, -44);
+      break;
+    case 1:
+      addOverpass([], parts, true, -50);
+      break;
+    case 2:
+      addOverheadSign([], parts, true, variant, -50);
+      break;
+    case 4:
+      addOverpass([], parts, true, -50);
+      addOverheadSign([], parts, true, 0, -86);
+      break;
+    default:
+      break;
+  }
+  if (parts.length === 0) {
+    return new THREE.BufferGeometry();
+  }
+  return mergeParts(parts);
+}
+
+function buildBillboardGeometry(variant: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  switch (variant % 5) {
+    case 0:
+      addBillboard([], parts, 0, -70, true);
+      break;
+    case 3:
+      addBillboard([], parts, 1, -58, true);
+      break;
+    default:
+      break;
+  }
+  if (parts.length === 0) {
+    return new THREE.BufferGeometry();
+  }
+  return mergeParts(parts);
+}
+
+// ---------------------------------------------------------------------------
+// Buildings
+// ---------------------------------------------------------------------------
 
 interface BuildingSpec {
   x: number;
@@ -416,76 +802,294 @@ interface BuildingSpec {
   w: number;
   h: number;
   d: number;
+  /** Facade atlas tile: 0 glass blue, 1 glass teal, 2 concrete, 3 brick, 4 white, 5 steel. */
+  tile: number;
+  setbackFrac?: number;
+  setbackTile?: number;
+  mast?: boolean;
+}
+
+// Facade atlas: 2 columns x 4 rows of 256 px tiles (tile 6 roof, tile 7 plain concrete).
+const ATLAS_COLS = 2;
+const ATLAS_ROWS = 4;
+
+function tileRect(tile: number): { u0: number; v0: number; u1: number; v1: number } {
+  const col = tile % ATLAS_COLS;
+  const row = Math.floor(tile / ATLAS_COLS);
+  const u0 = col / ATLAS_COLS;
+  const u1 = (col + 1) / ATLAS_COLS;
+  const v1 = 1 - row / ATLAS_ROWS;
+  const v0 = 1 - (row + 1) / ATLAS_ROWS;
+  return { u0, v0, u1, v1 };
+}
+
+type Point3 = readonly [number, number, number];
+
+function addTexturedQuad(
+  parts: THREE.BufferGeometry[],
+  a: Point3,
+  b: Point3,
+  c: Point3,
+  d: Point3,
+  normal: Point3,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+): void {
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] as const;
+  const e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]] as const;
+  const cx = e1[1] * e2[2] - e1[2] * e2[1];
+  const cy = e1[2] * e2[0] - e1[0] * e2[2];
+  const cz = e1[0] * e2[1] - e1[1] * e2[0];
+  const flip = cx * normal[0] + cy * normal[1] + cz * normal[2] < 0;
+  const order: Point3[] = flip ? [a, d, c, a, c, b] : [a, b, c, a, c, d];
+  const uvs: Array<[number, number]> = flip
+    ? [
+        [u0, v0],
+        [u0, v1],
+        [u1, v1],
+        [u0, v0],
+        [u1, v1],
+        [u1, v0],
+      ]
+    : [
+        [u0, v0],
+        [u1, v0],
+        [u1, v1],
+        [u0, v0],
+        [u1, v1],
+        [u0, v1],
+      ];
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvArray: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    positions.push(order[i][0], order[i][1], order[i][2]);
+    normals.push(normal[0], normal[1], normal[2]);
+    uvArray.push(uvs[i][0], uvs[i][1]);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvArray, 2));
+  parts.push(geometry);
+}
+
+/** Small textured box for roof plant, parapets and masts. */
+function addUVBox(
+  parts: THREE.BufferGeometry[],
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  tile: number,
+): void {
+  const { u0, v0, u1, v1 } = tileRect(tile);
+  const x0 = x - w / 2;
+  const x1 = x + w / 2;
+  const y0 = y - h / 2;
+  const y1 = y + h / 2;
+  const z0 = z - d / 2;
+  const z1 = z + d / 2;
+  addTexturedQuad(parts, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [0, 0, 1], u0, v0, u1, v1);
+  addTexturedQuad(parts, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [0, 0, -1], u0, v0, u1, v1);
+  addTexturedQuad(parts, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [-1, 0, 0], u0, v0, u1, v1);
+  addTexturedQuad(parts, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [1, 0, 0], u0, v0, u1, v1);
+  addTexturedQuad(parts, [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [0, 1, 0], u0, v0, u1, v1);
+}
+
+interface Block {
+  w: number;
+  d: number;
+  cx: number;
+  cz: number;
+  y0: number;
+  h: number;
+  tile: number;
+  roof: boolean;
+  parapet: boolean;
+}
+
+function addBlock(parts: THREE.BufferGeometry[], block: Block): void {
+  const { w, d, cx, cz, y0, h, tile } = block;
+  const x0 = cx - w / 2;
+  const x1 = cx + w / 2;
+  const z0 = cz - d / 2;
+  const z1 = cz + d / 2;
+  const y1 = y0 + h;
+  const f = tileRect(tile);
+  // Even bay and floor counts so each quad maps a full 2x2-window atlas tile.
+  const bays = Math.max(2, 2 * Math.round(w / 6.6));
+  const floors = Math.max(2, 2 * Math.round(h / 6.4));
+  const nx = bays / 2;
+  const ny = floors / 2;
+  for (let ix = 0; ix < nx; ix++) {
+    const xa = x0 + (ix / nx) * w;
+    const xb = x0 + ((ix + 1) / nx) * w;
+    const za = z0 + (ix / nx) * d;
+    const zb = z0 + ((ix + 1) / nx) * d;
+    for (let iy = 0; iy < ny; iy++) {
+      const ya = y0 + (iy / ny) * h;
+      const yb = y0 + ((iy + 1) / ny) * h;
+      addTexturedQuad(parts, [xa, ya, z1], [xb, ya, z1], [xb, yb, z1], [xa, yb, z1], [0, 0, 1], f.u0, f.v0, f.u1, f.v1);
+      addTexturedQuad(parts, [xb, ya, z0], [xa, ya, z0], [xa, yb, z0], [xb, yb, z0], [0, 0, -1], f.u0, f.v0, f.u1, f.v1);
+      addTexturedQuad(parts, [x0, ya, za], [x0, ya, zb], [x0, yb, zb], [x0, yb, za], [-1, 0, 0], f.u0, f.v0, f.u1, f.v1);
+      addTexturedQuad(parts, [x1, ya, zb], [x1, ya, za], [x1, yb, za], [x1, yb, zb], [1, 0, 0], f.u0, f.v0, f.u1, f.v1);
+    }
+  }
+  if (block.roof) {
+    const r = tileRect(6);
+    addTexturedQuad(parts, [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [0, 1, 0], r.u0, r.v0, r.u1, r.v1);
+  }
+  if (block.parapet) {
+    const ph = 0.75;
+    const pt = 0.32;
+    addUVBox(parts, w + pt, ph, pt, cx, y1 + ph / 2, z1, 7);
+    addUVBox(parts, w + pt, ph, pt, cx, y1 + ph / 2, z0, 7);
+    addUVBox(parts, pt, ph, d + pt, x0, y1 + ph / 2, cz, 7);
+    addUVBox(parts, pt, ph, d + pt, x1, y1 + ph / 2, cz, 7);
+  }
+}
+
+function addBuilding(parts: THREE.BufferGeometry[], spec: BuildingSpec): void {
+  addBlock(parts, {
+    w: spec.w,
+    d: spec.d,
+    cx: spec.x,
+    cz: spec.z,
+    y0: 0,
+    h: spec.h,
+    tile: spec.tile,
+    roof: true,
+    parapet: true,
+  });
+  let top = spec.h;
+  let topW = spec.w;
+  let topD = spec.d;
+  if (spec.setbackFrac) {
+    const w2 = spec.w * spec.setbackFrac;
+    const d2 = spec.d * spec.setbackFrac;
+    const h2 = Math.max(10, Math.min(20, spec.h * 0.34));
+    addBlock(parts, {
+      w: w2,
+      d: d2,
+      cx: spec.x,
+      cz: spec.z,
+      y0: spec.h,
+      h: h2,
+      tile: spec.setbackTile ?? spec.tile,
+      roof: true,
+      parapet: true,
+    });
+    top = spec.h + h2;
+    topW = w2;
+    topD = d2;
+  }
+  // Roof plant: air handling boxes, lift overrun and an antenna mast.
+  const seed = Math.abs(Math.round(spec.x + spec.z));
+  addUVBox(parts, 2.4, 1.2, 1.8, spec.x - topW * 0.2, top + 0.6, spec.z - topD * 0.15, 7);
+  addUVBox(parts, 1.6, 0.9, 1.4, spec.x + topW * 0.12, top + 0.45, spec.z + topD * 0.16, 7);
+  if (hash01(seed, 41) > 0.4) {
+    addUVBox(parts, 2.0, 1.7, 2.0, spec.x - topW * 0.05, top + 0.85, spec.z + topD * 0.05, 7);
+  }
+  if (spec.mast) {
+    const mastH = 6 + hash01(seed, 43) * 5;
+    addUVBox(parts, 0.16, mastH, 0.16, spec.x, top + mastH / 2, spec.z - topD * 0.2, 7);
+    addUVBox(parts, 1.4, 0.1, 0.1, spec.x, top + mastH * 0.78, spec.z - topD * 0.2, 7);
+    addUVBox(parts, 0.9, 0.1, 0.1, spec.x, top + mastH * 0.58, spec.z - topD * 0.2, 7);
+  }
 }
 
 const SKYLINE: ReadonlyArray<readonly BuildingSpec[]> = [
   [
-    { x: -74, z: -150, w: 16, h: 42, d: 16 },
-    { x: -52, z: -178, w: 12, h: 64, d: 14 },
-    { x: -92, z: -170, w: 18, h: 36, d: 18 },
-    { x: 64, z: -160, w: 14, h: 48, d: 14 },
-    { x: 86, z: -186, w: 18, h: 58, d: 16 },
+    { x: -72, z: -205, w: 16, h: 44, d: 16, tile: 2, setbackFrac: 0.62, setbackTile: 0, mast: true },
+    { x: -50, z: -238, w: 13, h: 64, d: 14, tile: 0, mast: true },
+    { x: -96, z: -226, w: 18, h: 36, d: 18, tile: 3 },
+    { x: 62, z: -214, w: 15, h: 50, d: 15, tile: 1, setbackFrac: 0.7, setbackTile: 5 },
+    { x: 88, z: -244, w: 18, h: 60, d: 16, tile: 4, mast: true },
+    { x: 30, z: -104, w: 16, h: 13, d: 12, tile: 4 },
+    { x: -31, z: -150, w: 18, h: 17, d: 14, tile: 3 },
   ],
   [
-    { x: -80, z: -166, w: 14, h: 54, d: 14 },
-    { x: -60, z: -146, w: 12, h: 38, d: 12 },
-    { x: 58, z: -174, w: 16, h: 66, d: 16 },
-    { x: 82, z: -148, w: 14, h: 40, d: 14 },
-    { x: 104, z: -178, w: 18, h: 50, d: 18 },
+    { x: -78, z: -222, w: 14, h: 56, d: 14, tile: 1, setbackFrac: 0.65, setbackTile: 4 },
+    { x: -58, z: -196, w: 12, h: 38, d: 12, tile: 4 },
+    { x: -100, z: -240, w: 18, h: 46, d: 16, tile: 2, mast: true },
+    { x: 56, z: -228, w: 16, h: 66, d: 16, tile: 0, mast: true },
+    { x: 82, z: -198, w: 14, h: 40, d: 14, tile: 3, setbackFrac: 0.6, setbackTile: 5 },
+    { x: 104, z: -236, w: 18, h: 52, d: 18, tile: 5 },
+    { x: 29, z: -132, w: 15, h: 15, d: 13, tile: 2 },
+    { x: -32, z: -92, w: 16, h: 11, d: 12, tile: 4 },
   ],
   [
-    { x: -70, z: -156, w: 18, h: 46, d: 16 },
-    { x: -96, z: -180, w: 16, h: 62, d: 16 },
-    { x: -48, z: -190, w: 12, h: 52, d: 12 },
-    { x: 70, z: -154, w: 16, h: 44, d: 16 },
-    { x: 92, z: -182, w: 14, h: 60, d: 14 },
+    { x: -70, z: -208, w: 18, h: 48, d: 16, tile: 3, setbackFrac: 0.66, setbackTile: 2 },
+    { x: -96, z: -230, w: 16, h: 62, d: 16, tile: 0, mast: true },
+    { x: -47, z: -242, w: 12, h: 50, d: 12, tile: 5 },
+    { x: 70, z: -204, w: 16, h: 44, d: 16, tile: 2, setbackFrac: 0.62, setbackTile: 1, mast: true },
+    { x: 94, z: -238, w: 14, h: 58, d: 14, tile: 4, mast: true },
+    { x: 34, z: -140, w: 17, h: 14, d: 13, tile: 5 },
+    { x: -138, z: -252, w: 20, h: 40, d: 18, tile: 1 },
+  ],
+  [
+    { x: -86, z: -214, w: 15, h: 52, d: 15, tile: 4, setbackFrac: 0.64, setbackTile: 0, mast: true },
+    { x: -62, z: -246, w: 16, h: 42, d: 16, tile: 2 },
+    { x: -106, z: -188, w: 14, h: 30, d: 14, tile: 3 },
+    { x: 60, z: -206, w: 17, h: 58, d: 16, tile: 1, setbackFrac: 0.66, setbackTile: 5, mast: true },
+    { x: 86, z: -232, w: 15, h: 46, d: 15, tile: 0 },
+    { x: 30, z: -96, w: 18, h: 12, d: 13, tile: 3 },
+    { x: -33, z: -142, w: 16, h: 16, d: 14, tile: 4 },
+  ],
+  [
+    { x: -76, z: -232, w: 17, h: 62, d: 16, tile: 0, setbackFrac: 0.68, setbackTile: 4, mast: true },
+    { x: -54, z: -200, w: 13, h: 36, d: 13, tile: 2 },
+    { x: -100, z: -206, w: 16, h: 48, d: 16, tile: 5, mast: true },
+    { x: 64, z: -230, w: 16, h: 54, d: 16, tile: 3, setbackFrac: 0.62, setbackTile: 2 },
+    { x: 90, z: -204, w: 16, h: 44, d: 16, tile: 4 },
+    { x: 32, z: -128, w: 16, h: 14, d: 12, tile: 1 },
+    { x: -30, z: -164, w: 17, h: 15, d: 13, tile: 5 },
   ],
 ];
 
-/** Distant mountains, tree lines and a city skyline. Hidden on Low when far trees are off. */
-export function createFarVariant(variant: number): THREE.BufferGeometry {
+function buildBuildingsGeometry(variant: number): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const hills: ReadonlyArray<readonly [number, number, number, number]> = [
-    [-120, -120, 78, 34],
-    [130, -140, 86, 40],
-    [-185, -200, 92, 30],
-    [20, -260, 120, 38],
-    [-40, -300, 140, 46],
-  ];
-  const shift = variant * 10;
-  for (let i = 0; i < hills.length; i++) {
-    const [x, z, radius, height] = hills[i];
-    const sign = i % 2 === 0 ? -1 : 1;
-    parts.push(
-      cone(radius, height, x + sign * shift, height / 2 - 0.3, z, VISUAL.distantHills, 9),
-    );
-  }
-  // Far tree lines on both sides of the highway.
+  const buildings = SKYLINE[variant % SKYLINE.length];
+  for (const building of buildings) addBuilding(parts, building);
+  return mergeParts(parts);
+}
+
+/**
+ * Far scenery for one segment: layered mountain ridges plus roadside tree lines. Hidden
+ * trees on Low still leave the mountains visible because both share this geometry.
+ */
+export function createFarVariant(variant: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [createMountainRangeGeometry(variant)];
+  const farPine = ['#3B4E3A', '#43573F', '#4A5E45'] as const;
+  const farBroad = ['#47583B', '#3F5037', '#52623F'] as const;
   for (let i = 0; i < 12; i++) {
     const z = -(i * 9 + 5);
     const rightX = 32 + ((i * 7 + variant * 5) % 18);
     const leftX = -(32 + ((i * 5 + variant * 3) % 20));
     const scale = 0.8 + ((i + variant) % 3) * 0.25;
-    if ((i + variant) % 2 === 0) {
-      parts.push(cone(2.3 * scale, 5.6 * scale, rightX, 2.7 * scale, z, VISUAL.treeFoliage, 6));
-      parts.push(cone(2.1 * scale, 5.0 * scale, leftX, 2.4 * scale, z, VISUAL.treeFoliage, 6));
-    } else {
-      parts.push(blob(2.4 * scale, rightX, 3.4 * scale, z, '#46573A'));
-      parts.push(blob(2.2 * scale, leftX, 3.1 * scale, z, '#3F4F35'));
-    }
-  }
-  // City skyline blocks with lighter window strips.
-  const buildings = SKYLINE[variant % SKYLINE.length];
-  for (const b of buildings) {
-    // Push the skyline farther back so it reads as a distant city, not roadside towers.
-    const z = b.z - 55;
-    const h = b.h * 0.8;
-    parts.push(box(b.w, h, b.d, b.x, h / 2, z, BUILDING_SHADE));
-    parts.push(box(b.w + 1, 0.8, b.d + 1, b.x, h + 0.4, z, '#6B7892'));
-    for (let row = 0; row < Math.floor(h / 7); row++) {
-      parts.push(
-        box(b.w * 0.7, 0.9, 0.3, b.x, 5 + row * 7, z + b.d / 2 + 0.1, '#C9D3E6'),
-      );
+    for (const [x, side] of [
+      [rightX, 0],
+      [leftX, 1],
+    ] as const) {
+      const seed = i * 5 + variant * 11 + side * 3;
+      if ((i + variant + side) % 2 === 0) {
+        const tint = farPine[seed % farPine.length];
+        parts.push(cylinder(0.2 * scale, 2.4 * scale, x, 1.2 * scale, z, '#4C3E31', 5));
+        parts.push(cone(2.5 * scale, 4.4 * scale, x, 3.2 * scale, z, tint, 7));
+        parts.push(cone(1.9 * scale, 3.6 * scale, x, 4.9 * scale, z, farPine[(seed + 1) % farPine.length], 7));
+        parts.push(cone(1.2 * scale, 2.7 * scale, x, 6.3 * scale, z, tint, 7));
+      } else {
+        const tint = farBroad[seed % farBroad.length];
+        parts.push(cylinder(0.22 * scale, 2.2 * scale, x, 1.1 * scale, z, '#4C3E31', 5));
+        parts.push(organicBlob(2.2 * scale, x, 3.6 * scale, z, tint, seed, 0, 0.82));
+        parts.push(organicBlob(1.5 * scale, x + 1.2 * scale, 3.0 * scale, z + 0.3, farBroad[(seed + 1) % farBroad.length], seed + 2, 0, 0.82));
+        parts.push(organicBlob(1.3 * scale, x - 1.1 * scale, 3.2 * scale, z - 0.3, tint, seed + 4, 0, 0.82));
+      }
     }
   }
   return mergeParts(parts);
@@ -500,15 +1104,21 @@ export interface HighwayKit {
   propVariants: THREE.BufferGeometry[];
   sparseVariants: THREE.BufferGeometry[];
   farVariants: THREE.BufferGeometry[];
+  signVariants: THREE.BufferGeometry[];
+  billboardVariants: THREE.BufferGeometry[];
+  buildingsVariants: THREE.BufferGeometry[];
   groundGeometry: THREE.BufferGeometry;
-  roadMaterial: THREE.Material;
-  paintMaterial: THREE.Material;
-  structureMaterial: THREE.Material;
+  roadMaterial: THREE.MeshStandardMaterial;
+  paintMaterial: THREE.MeshStandardMaterial;
+  structureMaterial: THREE.MeshStandardMaterial;
   emissiveMaterial: THREE.MeshBasicMaterial;
   lightPoolMaterial: THREE.MeshBasicMaterial;
-  farMaterial: THREE.Material;
-  groundMaterial: THREE.Material;
-  textures: Array<{ dispose(): void }>;
+  farMaterial: THREE.MeshStandardMaterial;
+  groundMaterial: THREE.MeshStandardMaterial;
+  signMaterial: THREE.MeshStandardMaterial;
+  billboardMaterial: THREE.MeshStandardMaterial;
+  buildingMaterial: THREE.MeshStandardMaterial;
+  textures: THREE.Texture[];
 }
 
 export function createHighwayKit(): HighwayKit {
@@ -526,37 +1136,57 @@ export function createHighwayKit(): HighwayKit {
   const propVariants: THREE.BufferGeometry[] = [];
   const sparseVariants: THREE.BufferGeometry[] = [];
   const farVariants: THREE.BufferGeometry[] = [];
+  const signVariants: THREE.BufferGeometry[] = [];
+  const billboardVariants: THREE.BufferGeometry[] = [];
+  const buildingsVariants: THREE.BufferGeometry[] = [];
   for (let v = 0; v < SCENERY_VARIANTS; v++) {
     propVariants.push(createPropVariant(v, false));
     sparseVariants.push(createPropVariant(v, true));
     farVariants.push(createFarVariant(v));
+    signVariants.push(buildSignGeometry(v));
+    billboardVariants.push(buildBillboardGeometry(v));
+    buildingsVariants.push(buildBuildingsGeometry(v));
   }
 
-  const asphalt = createAsphaltTexture();
-  const asphaltRoughness = createAsphaltRoughness();
-  const ground = createGroundTexture();
+  const asphalt = createAsphaltMap();
+  const asphaltRoughness = createAsphaltRoughnessMap();
+  const asphaltNormal = createAsphaltNormalMap();
+  const ground = createGroundMap();
   const lightPool = createLightPoolTexture();
-  if (asphalt) asphalt.repeat.set(1, 4);
-  if (asphaltRoughness) asphaltRoughness.repeat.set(1, 4);
-  if (ground) ground.repeat.set(64, 80);
-  const textures: Array<{ dispose(): void }> = [asphalt, asphaltRoughness, ground, lightPool].filter(
-    (t): t is THREE.CanvasTexture => t !== null,
-  );
+  const facade = createFacadeTextures();
+  const signTexture = createSignTexture();
+  const billboardTexture = createBillboardTexture();
+  if (asphalt) asphalt.repeat.set(1, 2);
+  if (asphaltRoughness) asphaltRoughness.repeat.set(1, 2);
+  if (asphaltNormal) asphaltNormal.repeat.set(1, 2);
+  if (ground) ground.repeat.set(52, 66);
+  const textureSources: Array<THREE.Texture | null> = [
+    asphalt,
+    asphaltRoughness,
+    asphaltNormal,
+    ground,
+    lightPool,
+    facade?.map ?? null,
+    facade?.emissive ?? null,
+    signTexture,
+    billboardTexture,
+  ];
+  const textures: THREE.Texture[] = textureSources.filter((t): t is THREE.Texture => t !== null);
 
   const roadMaterial = new THREE.MeshStandardMaterial({
     color: asphalt ? '#ffffff' : VISUAL.asphalt,
-    roughness: 0.93,
+    roughness: 1,
     metalness: 0,
   });
   if (asphalt) roadMaterial.map = asphalt;
-  if (asphaltRoughness) {
-    roadMaterial.roughnessMap = asphaltRoughness;
-    roadMaterial.bumpMap = asphaltRoughness;
-    roadMaterial.bumpScale = 0.6;
+  if (asphaltRoughness) roadMaterial.roughnessMap = asphaltRoughness;
+  if (asphaltNormal) {
+    roadMaterial.normalMap = asphaltNormal;
+    roadMaterial.normalScale.set(0.55, 0.55);
   }
   const paintMaterial = new THREE.MeshStandardMaterial({
     color: VISUAL.lanePaint,
-    roughness: 0.6,
+    roughness: 0.62,
     metalness: 0,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -592,6 +1222,40 @@ export function createHighwayKit(): HighwayKit {
   });
   if (ground) groundMaterial.map = ground;
 
+  const signMaterial = new THREE.MeshStandardMaterial({
+    color: signTexture ? '#ffffff' : '#1E6B4E',
+    roughness: 0.68,
+    metalness: 0,
+    emissive: '#ffffff',
+    emissiveIntensity: 0,
+  });
+  if (signTexture) {
+    signMaterial.map = signTexture;
+    signMaterial.emissiveMap = signTexture;
+  }
+  const billboardMaterial = new THREE.MeshStandardMaterial({
+    color: billboardTexture ? '#ffffff' : '#C75B35',
+    roughness: 0.72,
+    metalness: 0,
+    emissive: '#ffffff',
+    emissiveIntensity: 0,
+  });
+  if (billboardTexture) {
+    billboardMaterial.map = billboardTexture;
+    billboardMaterial.emissiveMap = billboardTexture;
+  }
+  const buildingMaterial = new THREE.MeshStandardMaterial({
+    color: facade ? '#ffffff' : '#6A7790',
+    roughness: 0.84,
+    metalness: 0.02,
+    emissive: '#ffffff',
+    emissiveIntensity: 0,
+  });
+  if (facade) {
+    buildingMaterial.map = facade.map;
+    buildingMaterial.emissiveMap = facade.emissive;
+  }
+
   return {
     roadGeometry,
     paintGeometry: createPaintGeometry(),
@@ -601,6 +1265,9 @@ export function createHighwayKit(): HighwayKit {
     propVariants,
     sparseVariants,
     farVariants,
+    signVariants,
+    billboardVariants,
+    buildingsVariants,
     groundGeometry,
     roadMaterial,
     paintMaterial,
@@ -609,6 +1276,9 @@ export function createHighwayKit(): HighwayKit {
     lightPoolMaterial,
     farMaterial,
     groundMaterial,
+    signMaterial,
+    billboardMaterial,
+    buildingMaterial,
     textures,
   };
 }
@@ -622,6 +1292,9 @@ export function disposeHighwayKit(kit: HighwayKit): void {
   for (const g of kit.propVariants) g.dispose();
   for (const g of kit.sparseVariants) g.dispose();
   for (const g of kit.farVariants) g.dispose();
+  for (const g of kit.signVariants) g.dispose();
+  for (const g of kit.billboardVariants) g.dispose();
+  for (const g of kit.buildingsVariants) g.dispose();
   kit.groundGeometry.dispose();
   kit.roadMaterial.dispose();
   kit.paintMaterial.dispose();
@@ -630,6 +1303,9 @@ export function disposeHighwayKit(kit: HighwayKit): void {
   kit.lightPoolMaterial.dispose();
   kit.farMaterial.dispose();
   kit.groundMaterial.dispose();
+  kit.signMaterial.dispose();
+  kit.billboardMaterial.dispose();
+  kit.buildingMaterial.dispose();
   for (const texture of kit.textures) texture.dispose();
   kit.textures.length = 0;
 }

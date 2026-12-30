@@ -14,6 +14,9 @@ export class HighwaySegment {
   private readonly propsMesh: THREE.Mesh;
   private readonly farMesh: THREE.Mesh;
   private readonly poolMesh: THREE.Mesh;
+  private readonly signMesh: THREE.Mesh;
+  private readonly billboardMesh: THREE.Mesh;
+  private readonly buildingsMesh: THREE.Mesh;
   private variant = 0;
   private denseScenery = true;
 
@@ -34,6 +37,9 @@ export class HighwaySegment {
     this.poolMesh = new THREE.Mesh(kit.lightPoolGeometry, kit.lightPoolMaterial);
     this.poolMesh.renderOrder = 1;
     this.poolMesh.visible = false;
+    this.signMesh = new THREE.Mesh(kit.signVariants[0], kit.signMaterial);
+    this.billboardMesh = new THREE.Mesh(kit.billboardVariants[0], kit.billboardMaterial);
+    this.buildingsMesh = new THREE.Mesh(kit.buildingsVariants[0], kit.buildingMaterial);
     this.group.add(
       this.roadMesh,
       this.paintMesh,
@@ -42,6 +48,9 @@ export class HighwaySegment {
       this.propsMesh,
       this.farMesh,
       this.poolMesh,
+      this.signMesh,
+      this.billboardMesh,
+      this.buildingsMesh,
     );
   }
 
@@ -52,9 +61,8 @@ export class HighwaySegment {
     this.applyVariant();
   }
 
-  setDensity(sceneryDensity: number, farTrees: boolean): void {
+  setDensity(sceneryDensity: number): void {
     this.denseScenery = sceneryDensity >= 1;
-    this.farMesh.visible = farTrees;
     this.applyVariant();
   }
 
@@ -76,6 +84,15 @@ export class HighwaySegment {
     const variants = this.denseScenery ? this.kit.propVariants : this.kit.sparseVariants;
     this.propsMesh.geometry = variants[this.variant];
     this.farMesh.geometry = this.kit.farVariants[this.variant];
+    this.signMesh.geometry = this.kit.signVariants[this.variant];
+    this.billboardMesh.geometry = this.kit.billboardVariants[this.variant];
+    this.buildingsMesh.geometry = this.kit.buildingsVariants[this.variant];
+    this.signMesh.visible =
+      (this.kit.signVariants[this.variant].getAttribute('position')?.count ?? 0) > 0;
+    this.billboardMesh.visible =
+      (this.kit.billboardVariants[this.variant].getAttribute('position')?.count ?? 0) > 0;
+    this.buildingsMesh.visible =
+      (this.kit.buildingsVariants[this.variant].getAttribute('position')?.count ?? 0) > 0;
   }
 }
 

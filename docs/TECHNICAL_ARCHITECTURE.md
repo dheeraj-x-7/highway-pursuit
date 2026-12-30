@@ -930,60 +930,85 @@ export interface SaveDataV1 {
 
 ## 18. Asset Loading Architecture
 
-### 18.1 Manifest
+### 18.1 Manifest (implemented in Phase 1)
 
 ```ts
-// src/game/assets/AssetManifest.ts (design sketch)
+// src/game/assets/AssetManifest.ts
 export interface AssetEntry {
-  key: string;                 // e.g. 'player_pursuit_gt'
-  url: string;                 // e.g. '/assets/models/player_pursuit_gt.glb'
-  kind: 'glb' | 'audio' | 'texture';
-  optional?: boolean;          // if true, a placeholder is used when loading fails
-  bytes?: number;              // expected size, used for the progress bar
+  id: string;
+  kind: 'model' | 'texture' | 'audio';
+  /** Relative URL, resolved against the page URL so sub-folder hosting works. */
+  url: string;
+  credit?: string;
+  license?: string;
 }
-export const ASSET_MANIFEST: AssetEntry[] = [ /* filled in Phase 6; small in Phase 2 */ ];
+export const ASSET_MANIFEST: readonly AssetEntry[] = [
+  {
+    id: 'player_pursuit_gt',
+    kind: 'model',
+    url: './assets/models/player_pursuit_gt.glb',
+    credit: 'CarConcept by Unity Fan, optimised by the Khronos glTF-Sample-Assets project',
+    license: 'CC-BY-4.0',
+  },
+];
+export const PROCEDURAL_ASSETS = [ /* police_interceptor, traffic_*, highway_segment_kit, ... */ ];
+export const PROCEDURAL_FALLBACKS = ['player_pursuit_gt'] as const;
 ```
 
-- Phase 2–5: the manifest contains only the few assets needed then (fonts are handled by CSS).
-  Placeholder geometry is generated in code, not loaded.
-- Phase 6: the manifest lists all GLBs and audio files with their sizes.
+- Source, author, licence, attribution, modifications and rejected candidates for the player
+  GLB are recorded in `docs/ASSET_LICENSES.md`; `public/assets/CREDITS.md` lists all credits.
+- Everything except `player_pursuit_gt` is original procedural geometry or canvas textures
+  built in code; fonts are handled by CSS (`public/fonts/`). No audio files exist (Web Audio
+  synthesis).
 
 ### 18.2 Loader flow
 
 ```mermaid
 sequenceDiagram
-    participant UI as React Loading screen
+    participant UI as Loading screen
     participant GE as GameEngine
     participant AL as AssetLoader
-    participant THREE as GLTFLoader / AudioLoader
-    participant GPU as Renderer
-
-    GE->>AL: loadAll(manifest)
-    AL->>THREE: load glb, audio, textures
-    THREE-->>AL: onProgress (loaded/total)
-    AL-->>GE: progress events (throttled 5 Hz)
-    GE-->>UI: snapshot.loading = { progress, label }
-    AL-->>GE: done (Map of assets)
-    GE->>GPU: compile scene materials (renderer.compile)
-    GE->>AL: build placeholders for optional failures
-    GE->>GE: phase = menu
+    participant GM as GltfModel
+    participant PV as PlayerConceptVisual
+    GE->>AL: load('player_pursuit_gt')
+    AL->>AL: fetch(url) + ReadableStream progress
+    AL-->>GE: progress (loaded / total bytes)
+    GE-->>UI: snapshot.loading = { progress, label: 'Loading Pursuit GT...' }
+    AL-->>GE: ArrayBuffer
+    GE->>GM: parseGltfModel(buffer)
+    GM-->>GE: THREE.Group (GLTFLoader.parseAsync)
+    GE->>PV: new PlayerConceptVisual(model, ...)
+    GE->>GE: swap visual, keep physics body, phase = menu
+    Note over GE,PV: On fetch/parse error: dev warning, keep procedural visual
 ```
+
+Files: `AssetLoader.ts` (fetch, stream progress, cache Map, `has(id)`, `failed[]`,
+`dispose()`), `GltfModel.ts` (`parseGltfModel(buffer)` wrapping `GLTFLoader.parseAsync` from
+`three/examples/jsm/loaders/GLTFLoader.js`), `PlayerConceptVisual.ts` (material mapping by
+material name, wheels, lamps, damage decals, blob shadow, `dispose`).
 
 ### 18.3 Rules
 
-- Critical assets (player, police, highway segment, traffic set) must load before the menu.
-  If a critical asset fails, the engine logs the error, uses the placeholder geometry for it,
-  and continues (the game must never be stuck on the loading screen). A visible small
-  warning "Some assets failed to load" appears in the menu in development only.
-- `renderer.compile(scene, camera)` runs once at the end of loading to avoid first-frame
-  shader compilation hitches.
-- Models are normalized on load: find the named wheel nodes, store the material list, compute
-  the bounding box for collision sizes (must match `balance.ts`; a mismatch logs a warning).
-- Audio files are decoded once. Music tracks are decoded lazily when first needed, with the
-  previous track released.
-- No runtime loading during a run in V1. Restart reuses everything already in memory.
-- File paths are relative to the base URL so the build works on static hosts and portal
+- Only the player GLB is critical for visual quality, and it has a procedural fallback
+  (`PROCEDURAL_FALLBACKS`). If the fetch or parse fails, the engine logs a dev warning, keeps
+  the procedural player visual and continues to the menu (the loading screen never sticks).
+- Loading shows real byte progress and waits until `assetsSettled`; the menu appears after a
+  short minimum display time. `getDebugState().player.visual` reports `'gltf'` or
+  `'procedural'`.
+- No duplicate downloads: `AssetLoader` caches parsed buffers by id and reports a monotonic
+  progress value. `AssetLoader.dispose()` runs in `GameEngine.dispose()`.
+- The visual model is separate from physics: collision size, speed, handling and the fixed
+  60 Hz step come from `balance.ts` and `PlayerVehicle`; the GLB only drives what is drawn.
+- No runtime loading during a run. Restart reuses everything already in memory.
+- File paths are relative (`./assets/...`) so the build works on static hosts and portal
   packaging (`import.meta.env.BASE_URL`).
+- **Adding an asset:** (1) put the file under `public/assets/...`; (2) add an `AssetEntry`
+  (id, kind, relative url, credit, licence) to `ASSET_MANIFEST`; (3) record source, author,
+  licence, modifications and restrictions in `docs/ASSET_LICENSES.md` and `CREDITS.md`;
+  (4) load it through `AssetLoader` and parse it with the matching parser; (5) dispose all
+  geometries, materials and textures in the owning visual/system; (6) add a fallback if the
+  asset is needed before the menu. Player model regeneration:
+  `node scripts/optimize-player-model.mjs <CarConcept.glb> public/assets/models/player_pursuit_gt.glb`.
 
 ---
 

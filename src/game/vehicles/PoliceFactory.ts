@@ -14,6 +14,7 @@ import {
   plainBox,
   type LoftStation,
 } from './vehicleGeometry';
+import { createPoliceLiveryTexture } from './vehicleTextures';
 
 export interface PoliceVisualHandle {
   visual: PoliceVisual;
@@ -185,9 +186,6 @@ export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualH
     // Light bar base and antenna.
     boxPart(1.28, 0.07, 0.3, 0, 1.48, 0.28, VISUAL.interceptorBlack),
     cylinderPart(0.012, 0.7, -0.5, 1.78, 0.85, '#15171a', 'y', 6),
-    // Number plate style door marking (white "unit" block).
-    boxPart(0.02, 0.16, 0.5, half + 0.03, 0.72, -0.05, '#d7dbe0'),
-    boxPart(0.02, 0.16, 0.5, -half - 0.03, 0.72, -0.05, '#d7dbe0'),
     // A-pillar spotlights.
     cylinderPart(0.07, 0.16, 0.72, 1.12, -0.95, '#1d1f23', 'z', 10),
     cylinderPart(0.07, 0.16, -0.72, 1.12, -0.95, '#1d1f23', 'z', 10),
@@ -250,6 +248,29 @@ export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualH
     metalness: 0.45,
   });
 
+  // Door livery decals: generic POLICE wordmark, stripes and unit number.
+  const liveryTexture = createPoliceLiveryTexture();
+  const liveryMaterial = new THREE.MeshBasicMaterial({
+    map: liveryTexture ?? undefined,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.96,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  // The white door panel outer face sits at half + 0.0255, so the decal is placed
+  // just outside it to stay fully visible instead of sinking into the panel.
+  const liveryGeometry = new THREE.PlaneGeometry(0.98, 0.3);
+  const liveryLeft = new THREE.Mesh(liveryGeometry, liveryMaterial);
+  liveryLeft.position.set(half + 0.04, 0.88, -0.05);
+  liveryLeft.rotation.y = Math.PI / 2;
+  liveryLeft.renderOrder = 3;
+  const liveryRight = new THREE.Mesh(liveryGeometry, liveryMaterial);
+  liveryRight.position.set(-half - 0.04, 0.88, -0.05);
+  liveryRight.rotation.y = -Math.PI / 2;
+  liveryRight.renderOrder = 3;
+
   const visual = new PoliceVisual({
     paintGeometry,
     detailGeometry,
@@ -285,6 +306,9 @@ export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualH
       headLeftMaterial,
       tailMaterial,
       wheelMaterial,
+      liveryGeometry,
+      liveryMaterial,
+      ...(liveryTexture ? [liveryTexture] : []),
     ],
     whiteGeometry,
     whiteMaterial,
@@ -300,6 +324,8 @@ export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualH
   const glass = new THREE.Mesh(glassGeometry, glassMaterial);
   glass.castShadow = true;
   visual.chassis.add(glass);
+
+  visual.chassis.add(liveryLeft, liveryRight);
 
   // Flashing light bar: red on the left, blue on the right, with a white centre module.
   const redGeometry = new THREE.BoxGeometry(0.5, 0.13, 0.26);

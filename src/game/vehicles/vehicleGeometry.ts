@@ -220,31 +220,29 @@ function ringPoints(station: LoftStation): Array<[number, number]> {
  * (side, shoulder, top and underbody), so the paint catches light like real bodywork.
  */
 export function loftBody(stations: ReadonlyArray<LoftStation>): THREE.BufferGeometry {
-  const positions: number[] = [];
   const rings = stations.map((station) =>
     ringPoints(station).map(([x, y]) => [x, y, station.z] as const),
   );
   const ringSize = rings[0].length;
+  const positions: number[] = [];
+  const indices: number[] = [];
 
-  const pushTriangle = (a: readonly number[], b: readonly number[], c: readonly number[]) => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-
+  // Shared vertices along the body let computeVertexNormals make smooth highlights
+  // across stations; caps duplicate their ring so the end faces stay crisp.
+  for (const ring of rings) {
+    for (const p of ring) positions.push(p[0], p[1], p[2]);
+  }
   for (let i = 0; i < rings.length - 1; i++) {
-    const r0 = rings[i];
-    const r1 = rings[i + 1];
     for (let j = 0; j < ringSize; j++) {
       const next = (j + 1) % ringSize;
-      const a = r0[j];
-      const b = r0[next];
-      const c = r1[j];
-      const d = r1[next];
-      pushTriangle(a, c, b);
-      pushTriangle(b, c, d);
+      const a = i * ringSize + j;
+      const b = i * ringSize + next;
+      const c = (i + 1) * ringSize + j;
+      const d = (i + 1) * ringSize + next;
+      indices.push(a, c, b, b, c, d);
     }
   }
 
-  // Front and rear caps as fans around the section center.
   const addCap = (ring: ReadonlyArray<readonly [number, number, number]>, front: boolean) => {
     let cx = 0;
     let cy = 0;
@@ -254,12 +252,15 @@ export function loftBody(stations: ReadonlyArray<LoftStation>): THREE.BufferGeom
     }
     cx /= ring.length;
     cy /= ring.length;
-    const center = [cx, cy, ring[0][2]] as const;
+    const base = positions.length / 3;
+    for (const p of ring) positions.push(p[0], p[1], p[2]);
+    positions.push(cx, cy, ring[0][2]);
+    const center = base + ringSize;
     for (let j = 0; j < ringSize; j++) {
-      const a = ring[j];
-      const b = ring[(j + 1) % ringSize];
-      if (front) pushTriangle(center, a, b);
-      else pushTriangle(center, b, a);
+      const a = base + j;
+      const b = base + ((j + 1) % ringSize);
+      if (front) indices.push(center, a, b);
+      else indices.push(center, b, a);
     }
   };
   addCap(rings[0], true);
@@ -267,10 +268,14 @@ export function loftBody(stations: ReadonlyArray<LoftStation>): THREE.BufferGeom
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  geometry.computeBoundingSphere();
-  geometry.computeBoundingBox();
-  return geometry;
+  // Merging helpers need non-indexed data; normals baked above stay smooth.
+  const nonIndexed = geometry.toNonIndexed();
+  geometry.dispose();
+  nonIndexed.computeBoundingSphere();
+  nonIndexed.computeBoundingBox();
+  return nonIndexed;
 }
 
 /**

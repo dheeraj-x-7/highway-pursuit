@@ -46,6 +46,33 @@ the synthesized audio.
 See [docs/OVERHAUL_NOTES.md](docs/OVERHAUL_NOTES.md) for the change list, measured results
 and items that still need a manual check.
 
+## Phase 1 — Visual foundation, vehicle assets and rendering quality
+
+Phase 1 replaces the procedural player car with a detailed licensed sports car and upgrades
+the highway world. Gameplay rules, physics, police AI and UI flows are unchanged.
+
+- Player car "Pursuit GT": optimised GLB based on the **CarConcept** model from the Khronos
+glTF-Sample-Assets project (CC-BY-4.0, original concept car by Unity Fan), converted by
+`scripts/optimize-player-model.mjs` to 2.48 MB, 130k triangles and 20 meshes with no
+embedded textures or Khronos logos. Loaded by the new asset loader (`AssetLoader`,
+`GltfModel`, `PlayerConceptVisual`); if loading fails the engine keeps the procedural car.
+Licence, attribution and rejected candidates: [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md).
+- Police interceptor: smooth lofted body normals, white roof/door panels, push bar,
+spotlights, generic canvas "POLICE" door livery, separate red/blue light bar (still
+procedural - no suitable licensed model was found).
+- Environment: new canvas asphalt (albedo, roughness, normal), ground, facade + night-window
+atlas, sign and billboard atlases; Jersey-profile concrete median; curved-arm street lamps;
+textured overhead/overpass signs and fictional billboards; 7-building skyline variants with
+setbacks and roof plant; layered pines, organic broadleaf canopies, bushes and rocks; smooth
+ridged mountain ranges; round night stars.
+- Camera: closer menu hero framing and slightly closer chase framing.
+- Measured (headless Chrome 1366 × 768, software WebGL, Medium): 60 FPS, 117–127 draw calls,
+366k–381k triangles while driving (day/night), production GLB served 200 (2,478,412 bytes),
+no console errors or warnings; GLB-blocked fallback test passed.
+
+See [docs/PHASE1_VISUAL_FOUNDATION.md](docs/PHASE1_VISUAL_FOUNDATION.md) for details,
+measurements, screenshots and limits.
+
 ## Setup
 
 Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.
@@ -160,6 +187,8 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Static hosting, GitHub Pages workflow, portal zip and post-deploy checklist |
 | [docs/RELEASE_NOTES_V1.md](docs/RELEASE_NOTES_V1.md) | V1.0.0 release notes |
 | [docs/OVERHAUL_NOTES.md](docs/OVERHAUL_NOTES.md) | Post-V1.0.0 visual and gameplay overhaul: changes, measurements, open checks |
+| [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md) | Third-party asset sources, licences, attribution, modifications and rejected candidates |
+| [docs/PHASE1_VISUAL_FOUNDATION.md](docs/PHASE1_VISUAL_FOUNDATION.md) | Phase 1 visual work: player GLB, environment, lighting, camera, measurements, screenshots, limits |
 | [docs/PORTAL_PACKAGE.md](docs/PORTAL_PACKAGE.md) | Portal description, controls and credits text |
 | [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 

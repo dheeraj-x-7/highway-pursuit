@@ -37,14 +37,21 @@ const FRAGMENT_SHADER = /* glsl */ `
     col = mix(col, uMidA, smoothstep(0.05, 0.26, h));
     col = mix(col, uZenith, smoothstep(0.16, 0.68, h));
 
-    // Stars fade in at night, above the horizon haze.
+    // Stars fade in at night, above the horizon haze. Each star is a small round point
+    // placed inside its own cell, so the sky does not show square blocks.
     if (uStars > 0.01 && h > 0.03) {
-      vec3 cell = floor(d * 170.0);
+      vec3 p = d * 210.0;
+      vec3 cell = floor(p);
+      vec3 f = fract(p) - 0.5;
       float rnd = hash(cell);
-      if (rnd > 0.9935) {
-        float bright = (rnd - 0.9935) / 0.0065;
+      if (rnd > 0.991) {
+        vec3 offset = vec3(hash(cell + 1.7), hash(cell + 5.3), hash(cell + 9.1)) - 0.5;
+        float dist = length(f - offset * 0.55);
+        float size = mix(0.1, 0.19, fract(rnd * 937.0));
+        float star = smoothstep(size, 0.0, dist);
+        float bright = (rnd - 0.991) / 0.009;
         float fade = smoothstep(0.03, 0.2, h) * uStars;
-        col += vec3(0.78, 0.85, 1.0) * bright * fade * 0.85;
+        col += vec3(0.78, 0.85, 1.0) * star * (0.35 + bright * 0.65) * fade;
       }
     }
 

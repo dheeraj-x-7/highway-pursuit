@@ -13,6 +13,7 @@ import type {
   Volumes,
 } from '../shared/types';
 import { AssetLoader } from './assets/AssetLoader';
+import { parseGltfModel } from './assets/GltfModel';
 import { BALANCE, SIM } from './config/balance';
 import {
   GRAPHICS_PROFILES,
@@ -51,8 +52,10 @@ import { ParticleSystem } from './systems/ParticleSystem';
 import { damageStage } from './systems/damage';
 import { ScoreSystem } from './systems/ScoreSystem';
 import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
-import { createPlayerCarVisual, type PlayerCarVisual } from './vehicles/VehicleFactory';
+import { createPlayerCarVisual } from './vehicles/VehicleFactory';
+import { createPlayerConceptVisual } from './vehicles/PlayerConceptVisual';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
+import type { PlayerVisual } from './vehicles/VehicleVisual';
 import { HighwayManager } from './world/HighwayManager';
 
 export function detectTouchDevice(): boolean {
@@ -109,7 +112,10 @@ export class GameEngine implements GameBridge {
   private ending = false;
   private slowMoTimer = 0;
   private gameOverBlend = 0;
-  private readonly playerVisual: PlayerCarVisual;
+  private playerVisual: PlayerVisual;
+  private playerVisualKind: 'procedural' | 'gltf' = 'procedural';
+  private assetsSettled = false;
+  private assetProgress = 0;
   private readonly input: InputManager;
   private readonly currentInput: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
   private hudStepCounter = 0;
@@ -251,7 +257,7 @@ export class GameEngine implements GameBridge {
       phase: 'loading',
       loading: { progress: 0.08, label: 'Building highway...' },
     });
-    void this.assetLoader.load();
+    this.loadPlayerModel();
     this.loop.start();
   }
 
@@ -427,7 +433,15 @@ export class GameEngine implements GameBridge {
 
   /** Developer-only state dump for scripted browser checks (near misses, police states). */
   getDebugState(): {
-    player: { x: number; s: number; speed: number; nitro: number; nitroActive: boolean; damage: number };
+    player: {
+      x: number;
+      s: number;
+      speed: number;
+      nitro: number;
+      nitroActive: boolean;
+      damage: number;
+      visual: 'procedural' | 'gltf';
+    };
     traffic: Array<{
       active: boolean;
       lane: number;
@@ -462,6 +476,7 @@ export class GameEngine implements GameBridge {
         nitro: this.player.nitro,
         nitroActive: this.player.nitroActive,
         damage: this.player.damage,
+        visual: this.playerVisualKind,
       },
       traffic: this.traffic.views.map((v) => ({
         active: v.active,
@@ -497,6 +512,7 @@ export class GameEngine implements GameBridge {
     document.removeEventListener('visibilitychange', this.handleVisibility);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
     this.saveManager.dispose();
+    this.assetLoader.dispose();
     this.audio.dispose();
     this.loop.stop();
 
@@ -945,10 +961,45 @@ export class GameEngine implements GameBridge {
     }
   }
 
+  /**
+   * Fetches and parses the licensed player GLB. When it succeeds the procedural fallback
+   * is replaced before the menu opens; on failure the procedural car stays in use.
+   */
+  private loadPlayerModel(): void {
+    this.assetLoader
+      .load((progress) => {
+        this.assetProgress = progress;
+      })
+      .then(async (loaded) => {
+        if (this.disposed) return;
+        const data = loaded.models.get('player_pursuit_gt');
+        if (!data) throw new Error('Player model is not in the manifest');
+        const model = await parseGltfModel(data);
+        if (this.disposed) return;
+        const next = createPlayerConceptVisual(model, this.blobShadow);
+        this.scene.remove(this.playerVisual.root);
+        this.playerVisual.dispose();
+        this.playerVisual = next;
+        this.playerVisualKind = 'gltf';
+        this.scene.add(next.root);
+        next.setBlobVisible(!GRAPHICS_PROFILES[this.effectiveProfile].shadows);
+        next.setNight(this.nightFactor);
+        next.reset();
+      })
+      .catch((error: unknown) => {
+        if (import.meta.env.DEV) {
+          console.warn('[Highway Pursuit] Player GLB unavailable; keeping the procedural car.', error);
+        }
+      })
+      .finally(() => {
+        this.assetsSettled = true;
+      });
+  }
+
   private updateLoading(dt: number): void {
     const total = 0.75;
     this.loadingElapsed += dt;
-    if (this.loadingElapsed >= total) {
+    if (this.loadingElapsed >= total && this.assetsSettled) {
       this.renderer.webgl.compile(this.scene, this.rig.camera);
       this.rig.snapToMenu();
       this.menuAnchor = 0;
@@ -957,20 +1008,18 @@ export class GameEngine implements GameBridge {
       return;
     }
     if (this.loadingElapsed >= this.nextLoadingPublish) {
-      const t = this.loadingElapsed / total;
-      const label =
-        t < 0.3
-          ? 'Building highway...'
-          : t < 0.65
-            ? 'Compiling shaders...'
-            : 'Painting the sunset...';
+      const waitT = Math.min(1, this.loadingElapsed / total);
+      let progress: number;
+      let label: string;
+      if (!this.assetsSettled) {
+        progress = 0.08 + this.assetProgress * 0.82;
+        label = 'Loading Pursuit GT...';
+      } else {
+        progress = 0.9 + waitT * 0.09;
+        label = waitT < 0.5 ? 'Building highway...' : 'Painting the sunset...';
+      }
       this.nextLoadingPublish = this.loadingElapsed + 0.1;
-      this.publish({
-        loading: {
-          progress: round(0.06 + this.assetLoader.progress * 0.08 + t * 0.86, 2),
-          label,
-        },
-      });
+      this.publish({ loading: { progress: round(Math.min(1, progress), 2), label } });
     }
   }
 

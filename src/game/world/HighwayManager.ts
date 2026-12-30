@@ -98,13 +98,21 @@ export class HighwayManager {
     const glow = 0.62 + 0.75 * n;
     this.kit.emissiveMaterial.color.setRGB(glow, glow * 0.97, glow * 0.92);
     this.kit.lightPoolMaterial.opacity = 0.72 * n;
+    // Lit windows, illuminated signs and softly glowing billboards at night.
+    this.kit.buildingMaterial.emissiveIntensity = 1.05 * n;
+    this.kit.signMaterial.emissiveIntensity = 0.22 * n;
+    this.kit.billboardMaterial.emissiveIntensity = 0.5 * n;
     for (const segment of this.segments) segment.setNight(n);
     this.updateStreetLights();
   }
 
   applyProfile(config: GraphicsProfileConfig): void {
     for (const segment of this.segments) {
-      segment.setDensity(config.sceneryDensity, config.farTrees);
+      segment.setDensity(config.sceneryDensity);
+    }
+    for (const texture of this.kit.textures) {
+      texture.anisotropy = config.anisotropy;
+      texture.needsUpdate = true;
     }
     this.lightBudget = config.name === 'low' ? 1 : config.name === 'medium' ? 2 : 3;
     this.updateStreetLights();

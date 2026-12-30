@@ -2,6 +2,8 @@
 
 Date: 2026-12-30. Base: V1.0.0 (`v1.0.0` tag stays at `09e9d73`; no new tag).
 All art and audio remain original and procedural (no third-party models or textures).
+Note: the later Phase 1 work (licensed player GLB, new environment, camera) is documented in
+`docs/PHASE1_VISUAL_FOUNDATION.md`; the measured numbers below describe the overhaul state.
 
 ## What changed
 

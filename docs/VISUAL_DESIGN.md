@@ -51,20 +51,24 @@ in the project and must not be copied as-is.
 - Arcade racing games with a low chase camera and a speedometer HUD as a genre reference for
   camera and HUD layout. Do not copy their logos, cars, tracks or UI layouts.
 
-### 2.2 Approved assets (status)
+### 2.2 Approved assets (status, updated after Phase 1)
 
-| Asset group | Status | Planned source | Phase |
-| --- | --- | --- | --- |
-| Player car GLB | Not created | Original model or commissioned | Phase 6 |
-| Police car GLB | Not created | Original model or commissioned | Phase 6 |
-| Traffic GLBs (sedan, van, truck) | Not created | Original models or commissioned | Phase 6 |
-| Highway segment kit (road, barriers, lights, signs) | Not created | Original models | Phase 6 |
-| Scenery props (trees, poles, billboards, hills) | Not created | Original models or procedural geometry | Phase 6 |
-| Sky and environment textures | Not created | Procedural shader + small textures | Phase 6 |
-| Car paint/roughness textures | Not created | Original | Phase 6 |
-| Audio files | Not created | Original / synthesized / royalty-free | Phase 6–7 |
-| Fonts | Not created | Open-source fonts (OFL) self-hosted | Phase 7 |
-| Logo | Not created | Text-based logo with Chakra Petch font | Phase 7 |
+| Asset group | Status | Source |
+| --- | --- | --- |
+| Player car GLB | Shipped (`public/assets/models/player_pursuit_gt.glb`) | Khronos CarConcept (CC-BY-4.0), optimised by `scripts/optimize-player-model.mjs`; see `docs/ASSET_LICENSES.md` |
+| Police car | Original procedural (upgraded in Phase 1) | `src/game/vehicles/PoliceFactory.ts`; no suitable licensed GLB found |
+| Traffic GLBs (sedan, van, truck) | Original procedural | `src/game/vehicles/TrafficFactory.ts` |
+| Highway segment kit (road, barriers, lights, signs) | Original procedural | `src/game/world/SceneryFactory.ts` |
+| Scenery props (trees, poles, billboards, buildings, mountains) | Original procedural + canvas textures | `SceneryFactory.ts`, `mountains.ts`, `sceneryTextures.ts` |
+| Sky and environment textures | Procedural shader + procedural PMREM | `src/game/render/` |
+| Car paint/roughness textures | Original in-engine PBR materials and canvas decals | `PlayerConceptVisual.ts`, `vehicleTextures.ts` |
+| Audio files | Original, synthesized in browser | `src/game/systems/audio/` |
+| Fonts | Open-source (OFL), self-hosted | `public/fonts/` |
+| Logo | Text-based logo with Chakra Petch font | UI components |
+
+The Phase 1 brief allows licensed GLBs for vehicles and textures, which replaces the earlier
+"all art procedural" plan for the player car only. The asset and licence record is
+`docs/ASSET_LICENSES.md`. All other art remains original procedural work.
 
 **Rule:** Every shipped file must be original, made by us, or licensed with a written record.
 Before Phase 6 adds any asset, record its source and license in the asset manifest comment and

@@ -239,3 +239,29 @@ export function createGroundTexture(): THREE.CanvasTexture | null {
   }
   return finishTexture(canvas, true);
 }
+
+/** Side-door police livery decal: generic "POLICE" wordmark, stripes and unit number. */
+export function createPoliceLiveryTexture(): THREE.CanvasTexture | null {
+  const made = makeCanvas(512);
+  if (!made) return null;
+  const { canvas, ctx } = made;
+  canvas.width = 512;
+  canvas.height = 160;
+  ctx.clearRect(0, 0, 512, 160);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 96px Arial, Helvetica, sans-serif';
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(12, 20, 38, 0.9)';
+  ctx.strokeText('POLICE', 256, 62);
+  ctx.fillStyle = '#f4f7fc';
+  ctx.fillText('POLICE', 256, 62);
+  ctx.fillStyle = '#2f80ed';
+  ctx.fillRect(96, 118, 140, 10);
+  ctx.fillStyle = '#e63946';
+  ctx.fillRect(276, 118, 140, 10);
+  ctx.font = 'bold 26px Arial, Helvetica, sans-serif';
+  ctx.fillStyle = 'rgba(20, 27, 38, 0.85)';
+  ctx.fillText('HIGHWAY PATROL  ·  UNIT 07', 256, 142);
+  return finishTexture(canvas);
+}

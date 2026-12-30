@@ -1,18 +1,29 @@
 import type { InputState } from '../../shared/types';
 import { BALANCE } from '../config/balance';
 import { clamp } from '../core/math';
+import { damageLevel, damagePerformance } from '../systems/damage';
 import { VehicleBody, type EdgeSide } from './VehicleBody';
+
+export interface BarrierHit {
+  side: -1 | 1;
+  damage: number;
+  /** 0.35 .. 1.0 impact strength for camera shake, sound and sparks. */
+  strength: number;
+}
 
 export interface PlayerStepResult {
   edgeSide: EdgeSide;
   nitroActive: boolean;
   nitroStarted: boolean;
   nitroEnded: boolean;
+  /** Set when a hard barrier impact applied damage this step. */
+  barrierHit: BarrierHit | null;
 }
 
 /**
- * Player state on top of the shared VehicleBody: damage, nitro, nitro lockout and the
- * collision mercy timer. Rules come from GAME_DESIGN.md §6-§8.
+ * Player state on top of the shared VehicleBody: damage, nitro, nitro lockout, the
+ * collision mercy timer and the barrier impact cooldown. Rules come from
+ * GAME_DESIGN.md §6-§8.
  */
 export class PlayerVehicle {
   readonly body: VehicleBody;
@@ -22,6 +33,7 @@ export class PlayerVehicle {
   nitroActive = false;
   nitroLockout = 0;
   mercyTimer = 0;
+  barrierCooldown = 0;
 
   constructor() {
     this.body = new VehicleBody(BALANCE.player.width, BALANCE.player.length);
@@ -34,6 +46,7 @@ export class PlayerVehicle {
     this.nitroActive = false;
     this.nitroLockout = 0;
     this.mercyTimer = 0;
+    this.barrierCooldown = 0;
   }
 
   addNitro(amount: number): void {
@@ -57,6 +70,7 @@ export class PlayerVehicle {
   step(dt: number, input: InputState): PlayerStepResult {
     this.mercyTimer = Math.max(0, this.mercyTimer - dt);
     this.nitroLockout = Math.max(0, this.nitroLockout - dt);
+    this.barrierCooldown = Math.max(0, this.barrierCooldown - dt);
 
     const nitro = BALANCE.nitro;
     const wasActive = this.nitroActive;
@@ -77,12 +91,55 @@ export class PlayerVehicle {
       }
     }
 
-    const edgeSide = this.body.driveStep(dt, input, this.nitroActive);
+    const perf = damagePerformance(damageLevel(this.damage));
+    const body = this.body;
+    const edgeSide = body.driveStep(
+      dt,
+      input,
+      this.nitroActive,
+      perf.accelFactor,
+      perf.topSpeedFactor,
+    );
+
+    // A hard barrier impact needs speed and steering into the wall. It uses its own
+    // cooldown so a light scrape never drains the car, but holding into the wall at
+    // speed still costs damage, speed and a bounce off the barrier.
+    let barrierHit: BarrierHit | null = null;
+    const d = BALANCE.damage;
+    if (
+      edgeSide !== 0 &&
+      this.barrierCooldown <= 0 &&
+      body.steerAmount * edgeSide >= d.barrierMinSteer &&
+      body.speed >= d.barrierMinSpeed
+    ) {
+      const speedRatio = clamp(
+        (body.speed - d.barrierMinSpeed) / (BALANCE.player.topSpeed - d.barrierMinSpeed),
+        0,
+        1,
+      );
+      const steerRatio = clamp(Math.abs(body.steerAmount), 0, 1);
+      const damage = Math.min(
+        d.barrierMax,
+        d.barrierMin + (d.barrierMax - d.barrierMin) * speedRatio * (0.55 + 0.45 * steerRatio),
+      );
+      this.damage = Math.max(0, this.damage - damage);
+      body.speed = Math.max(0, body.speed * d.barrierSpeedLoss);
+      body.x = edgeSide * (BALANCE.road.lateralLimit - d.barrierBounce);
+      body.lateralVelocity = -edgeSide * 2.2;
+      this.barrierCooldown = d.barrierCooldown;
+      barrierHit = {
+        side: edgeSide,
+        damage,
+        strength: clamp(0.35 + 0.65 * speedRatio, 0, 1),
+      };
+    }
+
     return {
       edgeSide,
       nitroActive: this.nitroActive,
       nitroStarted: !wasActive && this.nitroActive,
       nitroEnded: wasActive && !this.nitroActive,
+      barrierHit,
     };
   }
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BALANCE } from '../config/balance';
 import { EFFECTS } from '../config/effects';
 import type { GraphicsProfileConfig } from '../config/graphicsProfiles';
 import { VISUAL } from '../config/visuals';
@@ -200,6 +201,8 @@ export interface AmbientParams {
   playerX: number;
   playerSpeed: number;
   steer: number;
+  /** 0..1 brake input, used for tyre smoke under hard braking. */
+  brake: number;
   nitroActive: boolean;
   edgeSide: -1 | 0 | 1;
   damage: number;
@@ -230,7 +233,9 @@ export class ParticleSystem {
   private edgeAcc = 0;
   private nitroAcc = 0;
   private tireAcc = 0;
+  private brakeSmokeAcc = 0;
   private damageAcc = 0;
+  private emberAcc = 0;
   private readonly sirenAcc: number[] = [0, 0, 0];
   private tireSide = 1;
   private flashTime = 0;
@@ -286,7 +291,9 @@ export class ParticleSystem {
     this.edgeAcc = 0;
     this.nitroAcc = 0;
     this.tireAcc = 0;
+    this.brakeSmokeAcc = 0;
     this.damageAcc = 0;
+    this.emberAcc = 0;
     this.sirenAcc[0] = 0;
     this.sirenAcc[1] = 0;
     this.sirenAcc[2] = 0;
@@ -428,10 +435,50 @@ export class ParticleSystem {
       }
     }
 
-    // Damage smoke from the hood below 35% health.
-    if (p.damage > 0 && p.damage < EFFECTS.damageSmokeThreshold) {
-      this.damageAcc += dt * EFFECTS.damageSmokeRate;
-      const c = this.colors.smokeDark;
+    // Hard braking at speed: light tyre smoke from the rear wheels.
+    if (p.brake > 0.6 && p.playerSpeed > 24) {
+      this.brakeSmokeAcc += dt * EFFECTS.tireSmokeRate * 1.3;
+      const c = this.colors.smoke;
+      while (this.brakeSmokeAcc >= 1) {
+        this.brakeSmokeAcc -= 1;
+        this.tireSide = -this.tireSide;
+        this.smoke.spawn(
+          p.playerX + this.tireSide * 0.85,
+          0.26,
+          1.5,
+          rng.range(-0.35, 0.35),
+          rng.range(0.4, 1.0),
+          rng.range(0.4, 1.4),
+          rng.range(EFFECTS.tireSmokeLifeMin, EFFECTS.tireSmokeLifeMax),
+          rng.range(EFFECTS.tireSmokeSizeMin, EFFECTS.tireSmokeSizeMax) * 0.9,
+          c[0],
+          c[1],
+          c[2],
+          0.24,
+          -0.2,
+          0.9,
+        );
+      }
+    }
+
+    // Damage smoke from the hood: light haze at moderate, thicker grey at severe,
+    // heavy dark smoke with embers at critical.
+    if (p.damage > 0 && p.damage < BALANCE.damage.stageModerate) {
+      const critical = p.damage < BALANCE.damage.stageCritical;
+      const severe = p.damage < BALANCE.damage.stageSevere;
+      const rate = critical
+        ? EFFECTS.damageSmokeRate * 1.9
+        : severe
+          ? EFFECTS.damageSmokeRate * 1.25
+          : EFFECTS.damageSmokeRate * 0.65;
+      this.damageAcc += dt * rate;
+      const c = critical
+        ? [0.13, 0.13, 0.14]
+        : severe
+          ? this.colors.smokeDark
+          : this.colors.smoke;
+      const alpha = critical ? 0.5 : severe ? 0.36 : 0.22;
+      const sizeMul = critical ? 1.35 : severe ? 1.05 : 0.8;
       while (this.damageAcc >= 1) {
         this.damageAcc -= 1;
         this.smoke.spawn(
@@ -439,17 +486,40 @@ export class ParticleSystem {
           1.05,
           -1.3,
           rng.range(-0.5, 0.5),
-          rng.range(0.8, 1.5),
+          rng.range(0.9, 1.8) * sizeMul,
           rng.range(-0.4, 0.6),
-          rng.range(EFFECTS.damageSmokeLifeMin, EFFECTS.damageSmokeLifeMax),
-          rng.range(EFFECTS.damageSmokeSizeMin, EFFECTS.damageSmokeSizeMax),
+          rng.range(EFFECTS.damageSmokeLifeMin, EFFECTS.damageSmokeLifeMax) * (critical ? 1.25 : 1),
+          rng.range(EFFECTS.damageSmokeSizeMin, EFFECTS.damageSmokeSizeMax) * sizeMul,
           c[0],
           c[1],
           c[2],
-          0.4,
-          -0.3,
+          alpha,
+          -0.35,
           0.75,
         );
+      }
+      if (critical) {
+        this.emberAcc += dt * 14;
+        const ember = this.colors.flameOrange;
+        while (this.emberAcc >= 1) {
+          this.emberAcc -= 1;
+          this.additive.spawn(
+            p.playerX + rng.range(-0.25, 0.25),
+            0.9 + rng.range(0, 0.2),
+            -1.35,
+            rng.range(-1.2, 1.2),
+            rng.range(1.2, 3.2),
+            rng.range(2, 5),
+            rng.range(0.2, 0.38),
+            rng.range(0.16, 0.3),
+            ember[0],
+            ember[1],
+            ember[2],
+            0.95,
+            2.5,
+            1,
+          );
+        }
       }
     }
 

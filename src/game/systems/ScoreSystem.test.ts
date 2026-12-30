@@ -72,6 +72,22 @@ describe('ScoreSystem', () => {
     expect(score.combo).toBe(1);
   });
 
+  it('shows a short damage popup for damaging hits and barrier impacts', () => {
+    const { score } = setup();
+    score.handlePlayerHit('traffic', true, 22);
+    expect(score.activePopups().some((p) => p.kind === 'damage' && p.text === 'HIT -22%')).toBe(true);
+    expect(score.combo).toBe(1);
+    score.reset();
+    score.handlePlayerHit('barrier', true, 9.4);
+    expect(score.activePopups().some((p) => p.kind === 'damage' && p.text === 'BARRIER -9%')).toBe(
+      true,
+    );
+    // A hit absorbed by the mercy window shows no popup.
+    score.reset();
+    score.handlePlayerHit('police', false, 12);
+    expect(score.activePopups()).toHaveLength(0);
+  });
+
   it('pays a nitro ram at 50 x combo without a combo reset or raise', () => {
     const { player, score } = setup();
     score.handleNearMiss();

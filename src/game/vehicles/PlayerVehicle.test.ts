@@ -81,3 +81,63 @@ describe('PlayerVehicle damage and mercy time', () => {
     expect(player.damage).toBe(90);
   });
 });
+
+describe('PlayerVehicle barrier impacts', () => {
+  it('damages, slows and bounces the car on a hard steering hit into the barrier', () => {
+    const player = new PlayerVehicle();
+    player.reset();
+    player.body.reset(BALANCE.road.lateralLimit - 0.2, 0, 60);
+    let hit = null as ReturnType<PlayerVehicle['step']>['barrierHit'];
+    for (let i = 0; i < 30 && !hit; i++) {
+      hit = player.step(SIM.FIXED_DT, input({ throttle: 1, steer: 1 })).barrierHit;
+    }
+    expect(hit).not.toBeNull();
+    expect(hit!.side).toBe(1);
+    expect(hit!.damage).toBeGreaterThanOrEqual(BALANCE.damage.barrierMin);
+    expect(hit!.damage).toBeLessThanOrEqual(BALANCE.damage.barrierMax);
+    expect(player.damage).toBeCloseTo(BALANCE.player.startDamage - hit!.damage, 5);
+    expect(player.body.speed).toBeLessThan(60);
+    expect(player.body.x).toBeLessThan(BALANCE.road.lateralLimit);
+    expect(player.barrierCooldown).toBeCloseTo(BALANCE.damage.barrierCooldown, 6);
+  });
+
+  it('uses its own cooldown instead of draining damage every step', () => {
+    const player = new PlayerVehicle();
+    player.reset();
+    player.body.reset(BALANCE.road.lateralLimit - 0.1, 0, 66);
+    const hits: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const result = player.step(SIM.FIXED_DT, input({ throttle: 1, steer: 1 }));
+      if (result.barrierHit) hits.push(i);
+    }
+    // 12 steps = 0.2 s, shorter than the 0.4 s barrier cooldown: only one impact.
+    expect(hits).toHaveLength(1);
+    expect(player.damage).toBeGreaterThan(BALANCE.player.startDamage - BALANCE.damage.barrierMax);
+  });
+
+  it('does not apply impact damage below the minimum barrier speed', () => {
+    const player = new PlayerVehicle();
+    player.reset();
+    player.body.reset(BALANCE.road.lateralLimit - 0.1, 0, BALANCE.damage.barrierMinSpeed - 4);
+    for (let i = 0; i < 20; i++) {
+      const result = player.step(SIM.FIXED_DT, input({ throttle: 0, steer: 1 }));
+      expect(result.barrierHit).toBeNull();
+    }
+    expect(player.damage).toBe(BALANCE.player.startDamage);
+  });
+
+  it('keeps full-health acceleration and lowers top speed only at critical damage', () => {
+    const healthy = new PlayerVehicle();
+    healthy.reset();
+    const heavy = new PlayerVehicle();
+    heavy.reset();
+    heavy.damage = 10;
+    for (let i = 0; i < 60 * 20; i++) {
+      healthy.step(SIM.FIXED_DT, input({ throttle: 1 }));
+      heavy.step(SIM.FIXED_DT, input({ throttle: 1 }));
+    }
+    expect(healthy.body.speed).toBeCloseTo(BALANCE.player.topSpeed, 1);
+    expect(heavy.body.speed).toBeLessThan(healthy.body.speed);
+    expect(heavy.body.speed).toBeGreaterThan(BALANCE.player.topSpeed * 0.8);
+  });
+});

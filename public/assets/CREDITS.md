@@ -13,6 +13,10 @@ All 3D visuals are generated in code at runtime with Three.js geometry and shade
 - Highway segments, lane paint, barriers, guardrails, lamps, signs, trees, hills:
   `src/game/world/SceneryFactory.ts`
 - Sky dome shader: `src/game/render/SkyDome.ts`
+- Environment map (procedural PMREM gradient sky): `src/game/render/EnvironmentMap.ts`
+- Procedural canvas textures (asphalt, roughness, ground, light pool, scuff, crack):
+  `src/game/vehicles/vehicleTextures.ts`
+- Time-of-day palettes: `src/game/config/timeOfDay.ts`
 - Particle effects (sparks, nitro flames, smoke, siren glow):
   `src/game/systems/ParticleSystem.ts`
 

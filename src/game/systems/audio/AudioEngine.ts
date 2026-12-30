@@ -6,6 +6,8 @@ export interface AudioFrameParams {
   mode: 'menu' | 'countdown' | 'playing' | 'paused' | 'gameover';
   speedKmh: number;
   throttle: number;
+  steer: number;
+  brake: number;
   nitroActive: boolean;
   edgeScrape: number;
   nearestPoliceDistance: number | null;
@@ -36,6 +38,9 @@ export class AudioEngine {
   private sirenPan: StereoPannerNode | null = null;
   private scrapeSource: AudioBufferSourceNode | null = null;
   private scrapeGain: GainNode | null = null;
+  private tyreGain: GainNode | null = null;
+  private windGain: GainNode | null = null;
+  private brakeGain: GainNode | null = null;
   private menuMusicGain: GainNode | null = null;
   private runMusicGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -105,8 +110,17 @@ export class AudioEngine {
     const ramp = AUDIO.engine.paramRamp;
     const playing = params.mode === 'playing';
 
-    const ratio = clamp(params.speedKmh / 300, 0, 1);
-    const fundamental = lerp(AUDIO.engine.idleHz, AUDIO.engine.maxHz, ratio);
+    // Simulated gearbox: rpm rises through each gear and drops on every upshift.
+    const gears = AUDIO.engine.gears;
+    const kmh = Math.max(0, params.speedKmh);
+    let gear = 0;
+    while (gear < gears.length - 2 && kmh > gears[gear + 1]) gear++;
+    const gearSpan = gears[gear + 1] - gears[gear];
+    const inGear = gearSpan > 0 ? clamp((kmh - gears[gear]) / gearSpan, 0, 1) : 0;
+    const ratio = clamp((gear + inGear) / (gears.length - 1), 0, 1);
+    const revLoad = params.throttle > 0.1 && playing ? 0.06 : 0;
+    const rpmRatio = clamp(ratio + revLoad, 0, 1);
+    const fundamental = lerp(AUDIO.engine.idleHz, AUDIO.engine.maxHz, rpmRatio);
     this.engineOscA.frequency.setTargetAtTime(fundamental, now, ramp);
     this.engineOscB.frequency.setTargetAtTime(fundamental * 2.01, now, ramp);
     this.engineFilter.frequency.setTargetAtTime(
@@ -136,6 +150,31 @@ export class AudioEngine {
         now,
         ramp,
       );
+    }
+    const speedRatio = clamp(params.speedKmh / 260, 0, 1);
+    if (this.tyreGain) {
+      const steerAmount = Math.abs(params.steer);
+      const screech =
+        playing &&
+        params.speedKmh > AUDIO.tyre.minSpeedKmh &&
+        steerAmount > AUDIO.tyre.minSteer &&
+        params.brake < 0.5
+          ? clamp((steerAmount - AUDIO.tyre.minSteer) / (1 - AUDIO.tyre.minSteer), 0, 1) *
+            (0.4 + 0.6 * speedRatio)
+          : 0;
+      this.tyreGain.gain.setTargetAtTime(AUDIO.tyre.gain * screech, now, ramp);
+    }
+    if (this.brakeGain) {
+      const braking = playing && params.brake > 0.1 && params.speedKmh > 20 && params.nitroActive === false;
+      this.brakeGain.gain.setTargetAtTime(
+        braking ? AUDIO.brake.gain * clamp(params.brake, 0, 1) * (0.5 + 0.5 * speedRatio) : 0,
+        now,
+        ramp,
+      );
+    }
+    if (this.windGain) {
+      const wind = playing ? AUDIO.wind.gain + AUDIO.wind.maxGain * speedRatio * speedRatio : 0;
+      this.windGain.gain.setTargetAtTime(wind, now, ramp);
     }
 
     if (this.sirenOsc && this.sirenGain && this.sirenPan) {
@@ -178,12 +217,33 @@ export class AudioEngine {
     }
   }
 
-  playHit(strength: number, kind: 'traffic' | 'police' | 'nitroRam'): void {
+  playHit(strength: number, kind: 'traffic' | 'police' | 'nitroRam' | 'barrier'): void {
     const ctx = this.readyCtx();
     if (!ctx || !this.sfxBus) return;
     const now = ctx.currentTime;
     const level = clamp(strength, 0.25, 1);
     const isRam = kind === 'nitroRam';
+    if (kind === 'barrier') {
+      // Metallic scrape plus a low body thump for concrete and steel barriers.
+      this.noiseBurst({
+        start: now,
+        duration: 0.24,
+        filterType: 'bandpass',
+        filterHz: 1500,
+        filterToHz: 620,
+        q: 2.1,
+        gain: AUDIO.sfx.hitGain * level * 0.85,
+      });
+      this.toneBurst({
+        start: now,
+        type: 'triangle',
+        fromHz: 104,
+        toHz: 46,
+        duration: 0.22,
+        gain: AUDIO.sfx.hitGain * level * 0.7,
+      });
+      return;
+    }
     this.noiseBurst({
       start: now,
       duration: AUDIO.sfx.hitSeconds,
@@ -411,6 +471,51 @@ export class AudioEngine {
     this.scrapeGain.connect(this.sfxBus);
     this.scrapeSource.start();
 
+    // Tyre screech under hard steering at speed.
+    const tyreSource = ctx.createBufferSource();
+    tyreSource.buffer = noise;
+    tyreSource.loop = true;
+    const tyreFilter = ctx.createBiquadFilter();
+    tyreFilter.type = 'bandpass';
+    tyreFilter.frequency.value = AUDIO.tyre.centerHz;
+    tyreFilter.Q.value = AUDIO.tyre.q;
+    this.tyreGain = ctx.createGain();
+    this.tyreGain.gain.value = 0;
+    tyreSource.connect(tyreFilter);
+    tyreFilter.connect(this.tyreGain);
+    this.tyreGain.connect(this.sfxBus);
+    tyreSource.start();
+
+    // Brake hiss/shudder.
+    const brakeSource = ctx.createBufferSource();
+    brakeSource.buffer = noise;
+    brakeSource.loop = true;
+    const brakeFilter = ctx.createBiquadFilter();
+    brakeFilter.type = 'lowpass';
+    brakeFilter.frequency.value = AUDIO.brake.cutoffHz;
+    brakeFilter.Q.value = 0.7;
+    this.brakeGain = ctx.createGain();
+    this.brakeGain.gain.value = 0;
+    brakeSource.connect(brakeFilter);
+    brakeFilter.connect(this.brakeGain);
+    this.brakeGain.connect(this.sfxBus);
+    brakeSource.start();
+
+    // Wind and road ambience that rises with speed.
+    const windSource = ctx.createBufferSource();
+    windSource.buffer = noise;
+    windSource.loop = true;
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'lowpass';
+    windFilter.frequency.value = AUDIO.wind.cutoffHz;
+    windFilter.Q.value = 0.5;
+    this.windGain = ctx.createGain();
+    this.windGain.gain.value = 0;
+    windSource.connect(windFilter);
+    windFilter.connect(this.windGain);
+    this.windGain.connect(this.sfxBus);
+    windSource.start();
+
     // Music: two synthesized layers crossfaded by mode.
     this.menuMusicGain = ctx.createGain();
     this.menuMusicGain.gain.value = 0;
@@ -462,8 +567,9 @@ export class AudioEngine {
     pulseDepth.connect(runFilter.frequency);
     pulse.start();
 
-    // 2 engine oscillators + nitro source + siren + scrape + 3 menu pads + 3 run voices.
-    this.continuousVoices = 11;
+    // 2 engine oscillators + nitro source + siren + scrape + tyre + brake + wind
+    // + 3 menu pads + 3 run voices.
+    this.continuousVoices = 15;
     this.applyBusGains();
   }
 

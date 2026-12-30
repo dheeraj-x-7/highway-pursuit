@@ -96,16 +96,29 @@ export class ScoreSystem {
     return points;
   }
 
-  handlePlayerHit(kind: 'traffic' | 'police' | 'nitroRam', damaged: boolean): void {
+  handlePlayerHit(
+    kind: 'traffic' | 'police' | 'nitroRam' | 'barrier',
+    damaged: boolean,
+    damageAmount = 0,
+  ): void {
     const s = BALANCE.score;
     if (kind === 'nitroRam') {
       const points = s.policeRam * this.combo;
       this.score += points;
       this.player.addNitro(BALANCE.nitro.policeRamGain);
       this.addPopup('info', `RAM +${Math.round(points)}`);
+      if (damaged && damageAmount >= 1) {
+        this.addPopup('damage', `HIT -${Math.round(damageAmount)}%`);
+      }
       return;
     }
-    if (damaged) this.resetCombo();
+    if (damaged) {
+      this.resetCombo();
+      if (damageAmount >= 1) {
+        const label = kind === 'barrier' ? 'BARRIER' : 'HIT';
+        this.addPopup('damage', `${label} -${Math.round(damageAmount)}%`);
+      }
+    }
   }
 
   handlePoliceDisabled(): void {

@@ -15,6 +15,8 @@ export const AUDIO = {
     nitroBoostGain: 0.05,
     idleGain: 0.035,
     paramRamp: 0.06,
+    /** Simulated gearbox: km/h at the top of each gear (last value is the rev limiter). */
+    gears: [0, 44, 82, 120, 162, 205, 255, 310],
   },
 
   nitro: {
@@ -37,6 +39,25 @@ export const AUDIO = {
     centerHz: 2200,
     q: 1.3,
     gain: 0.11,
+  },
+
+  tyre: {
+    centerHz: 1750,
+    q: 1.6,
+    gain: 0.085,
+    minSpeedKmh: 70,
+    minSteer: 0.5,
+  },
+
+  wind: {
+    cutoffHz: 620,
+    gain: 0.035,
+    maxGain: 0.055,
+  },
+
+  brake: {
+    cutoffHz: 260,
+    gain: 0.06,
   },
 
   music: {

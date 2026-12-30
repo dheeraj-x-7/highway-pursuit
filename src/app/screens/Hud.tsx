@@ -16,10 +16,25 @@ function nitroSegmentOn(index: number, nitro: number): boolean {
   return index < Math.ceil(Math.min(100, Math.max(0, nitro)) / 10);
 }
 
+const STAGE_LABELS: Record<string, string> = {
+  none: 'Clean',
+  light: 'Light damage',
+  moderate: 'Moderate damage',
+  severe: 'Severe damage',
+  critical: 'Critical damage',
+};
+
 function damageColor(damage: number): string {
   if (damage > 70) return 'bg-health';
-  if (damage > 40) return 'bg-accent';
+  if (damage > 45) return 'bg-accent';
   return 'bg-danger';
+}
+
+function popupColor(kind: string): string {
+  if (kind === 'takedown') return 'text-accent';
+  if (kind === 'nitro') return 'text-nitro';
+  if (kind === 'damage') return 'text-danger';
+  return 'text-ui-text';
 }
 
 export default function Hud({ hud, bridge, touch }: HudProps) {
@@ -27,7 +42,8 @@ export default function Hud({ hud, bridge, touch }: HudProps) {
   const nitroFull = hud.nitro >= 99.5;
   const nitroDim = hud.nitro < 10 && !hud.nitroActive;
   const gaugeStroke = hud.nitroActive ? 'var(--hp-nitro)' : 'var(--hp-accent)';
-  const damagePulse = hud.damage <= 40 ? 'hp-danger-pulse' : '';
+  const damagePulse = hud.damage <= 45 ? 'hp-danger-pulse' : '';
+  const stageLabel = STAGE_LABELS[hud.damageStage] ?? hud.damageStage;
 
   return (
     <div
@@ -111,18 +127,21 @@ export default function Hud({ hud, bridge, touch }: HudProps) {
         {hud.popups.map((popup) => (
           <span
             key={popup.id}
-            className={`hp-popup font-display text-sm font-bold tracking-[0.1em] whitespace-nowrap uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)] sm:text-lg ${
-              popup.kind === 'takedown'
-                ? 'text-accent'
-                : popup.kind === 'nitro'
-                  ? 'text-nitro'
-                  : 'text-ui-text'
-            }`}
+            className={`hp-popup font-display text-sm font-bold tracking-[0.1em] whitespace-nowrap uppercase drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)] sm:text-lg ${popupColor(popup.kind)}`}
           >
             {popup.text}
           </span>
         ))}
       </div>
+
+      {/* Barrier scraping / impact warning */}
+      {hud.scraping && (
+        <div className="pointer-events-none absolute bottom-[22%] left-1/2 -translate-x-1/2">
+          <span className="hp-cut border border-danger/70 bg-danger/20 px-3 py-1 font-display text-xs font-bold tracking-[0.16em] text-danger uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] sm:text-sm">
+            Barrier contact
+          </span>
+        </div>
+      )}
 
       {/* Countdown caption */}
       {hud.countdown && (
@@ -145,6 +164,17 @@ export default function Hud({ hud, bridge, touch }: HudProps) {
             <span className="text-[9px] font-semibold tracking-[0.22em] text-ui-muted uppercase">
               Damage
             </span>
+            <span
+              className={`text-[9px] font-semibold tracking-[0.1em] uppercase sm:text-[10px] ${
+                hud.damage <= 20
+                  ? 'text-danger'
+                  : hud.damage <= 45
+                    ? 'text-accent'
+                    : 'text-ui-muted'
+              }`}
+            >
+              {stageLabel}
+            </span>
             <div className="h-2 w-28 overflow-hidden bg-ui-surface sm:w-44">
               <div
                 className={`h-full transition-[width] duration-150 ease-out ${damageColor(hud.damage)} ${damagePulse}`}
@@ -153,7 +183,7 @@ export default function Hud({ hud, bridge, touch }: HudProps) {
             </div>
             <span
               className={`hp-tabular font-display text-xs font-bold sm:text-sm ${
-                hud.damage <= 40 ? 'text-danger' : 'text-ui-text'
+                hud.damage <= 45 ? 'text-danger' : 'text-ui-text'
               }`}
             >
               {Math.max(0, Math.round(hud.damage))}%
@@ -162,6 +192,14 @@ export default function Hud({ hud, bridge, touch }: HudProps) {
           <p className="hp-tabular mt-1.5 text-[10px] font-medium tracking-[0.14em] text-ui-muted uppercase sm:text-[11px]">
             Stage {hud.pursuitStage} <span className="mx-1 text-ui-border">|</span> Police{' '}
             {hud.activePolice}
+            {hud.nearestPoliceM !== null && (
+              <>
+                <span className="mx-1 text-ui-border">|</span>
+                <span className={hud.nearestPoliceM <= 25 ? 'text-danger' : 'text-ui-text'}>
+                  Nearest {Math.round(hud.nearestPoliceM)} m
+                </span>
+              </>
+            )}
           </p>
         </div>
 

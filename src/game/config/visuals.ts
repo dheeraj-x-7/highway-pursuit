@@ -18,7 +18,7 @@ export const VISUAL = {
   distantHills: '#5B5F8A',
   dryGrass: '#6B6A45',
   treeFoliage: '#4A5D3A',
-  streetlight: '#FFC97A',
+  streetlight: '#FFD9A6',
   playerBlue: '#1565D8',
   playerDeepBlue: '#0B3B8C',
   interceptorBlack: '#0E0F12',
@@ -46,6 +46,10 @@ export const TRAFFIC_COLORS = [
   '#7A2E35',
   '#2B3F63',
   '#1B1D21',
+  '#E8E4DC',
+  '#4F6D7A',
+  '#B8B0A0',
+  '#55604F',
 ] as const;
 
 export const SUN_DIRECTION = [-0.24, 0.105, -0.965] as const;

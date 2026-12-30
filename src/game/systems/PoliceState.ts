@@ -66,6 +66,32 @@ export function policeSpeedTarget(state: PoliceState, gap: number, playerSpeed: 
   }
 }
 
+/**
+ * Chase pace on top of `policeSpeedTarget`: when the gap is between the catch-up start
+ * and full gap, the unit pushes up to `catchUpBonus` faster than the player, capped
+ * below the player's nitro speed. With nitro active the bonus is capped at police top
+ * speed, so nitro still opens a gap. Close to the player the plain target applies.
+ */
+export function policeChaseSpeed(
+  state: PoliceState,
+  gap: number,
+  playerSpeed: number,
+  aggression = 1,
+  playerNitro = false,
+): number {
+  const p = BALANCE.police;
+  const base = policeSpeedTarget(state, gap, playerSpeed);
+  if (state === 'disabled' || state === 'recovering' || gap <= p.catchUpGapStart) return base;
+  const t = Math.min(
+    1,
+    Math.max(0, (gap - p.catchUpGapStart) / (p.catchUpGapFull - p.catchUpGapStart)),
+  );
+  const cap = playerNitro ? p.topSpeed : BALANCE.player.nitroTopSpeed - 0.5;
+  const bonus = p.catchUpBonus * t * (0.75 + 0.25 * clampPoliceAggression(aggression));
+  const paced = Math.min(cap, playerSpeed + bonus);
+  return Math.max(base, paced);
+}
+
 /** Gap condition that removes a lost police unit and returns its slot to the pool. */
 export function isLostContact(state: PoliceState, gap: number): boolean {
   return state !== 'disabled' && state !== 'spawning' && gap > BALANCE.police.loseRange;

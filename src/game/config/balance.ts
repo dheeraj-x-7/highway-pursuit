@@ -60,6 +60,23 @@ export const BALANCE = {
   },
   damage: {
     mercyTime: 0.6,
+    // Barrier impacts use their own cooldown so a scrape does not drain the car.
+    barrierMin: 4,
+    barrierMax: 11,
+    barrierCooldown: 0.8,
+    barrierMinSpeed: 14,
+    barrierMinSteer: 0.25,
+    barrierSpeedLoss: 0.88,
+    barrierBounce: 0.35,
+    // Damage at or below each value moves the car to that visual stage.
+    stageModerate: 70,
+    stageSevere: 45,
+    stageCritical: 20,
+    // Performance loss at severe and critical damage.
+    severeAccelFactor: 0.88,
+    severeTopSpeedFactor: 0.94,
+    criticalAccelFactor: 0.74,
+    criticalTopSpeedFactor: 0.86,
     trafficMin: 18,
     trafficMax: 35,
     trafficSpeedLossMin: 0.12,
@@ -117,10 +134,20 @@ export const BALANCE = {
     stage3Distance: 3500,
     replacementDelay: 8,
     spawnCooldown: 1.0,
-    spawnMinBehind: 90,
-    spawnMaxBehind: 120,
+    // Spawn close enough that a committed player sees the chase quickly.
+    spawnMinBehind: 38,
+    spawnMaxBehind: 64,
     spawnInvulnerableTime: 1.0,
-    spawnJoinGap: 110,
+    spawnJoinGap: 70,
+    // Catch-up pace: police close gaps faster than the player's cruise speed.
+    catchUpBonus: 17,
+    catchUpGapStart: 18,
+    catchUpGapFull: 55,
+    // Stage 2+ lane changes and intercept lead, stage 3+ blocking beside the player.
+    interceptLead: 14,
+    blockOffset: 2.5,
+    laneChangeRate: 2.4,
+    stage3Pressure: 2,
     attackRange: 25,
     loseRange: 250,
     attackTimeout: 6,

@@ -13,6 +13,7 @@ export class HighwaySegment {
   private readonly emissiveMesh: THREE.Mesh;
   private readonly propsMesh: THREE.Mesh;
   private readonly farMesh: THREE.Mesh;
+  private readonly poolMesh: THREE.Mesh;
   private variant = 0;
   private denseScenery = true;
 
@@ -21,13 +22,18 @@ export class HighwaySegment {
     this.roadMesh = new THREE.Mesh(kit.roadGeometry, kit.roadMaterial);
     this.roadMesh.receiveShadow = true;
     this.paintMesh = new THREE.Mesh(kit.paintGeometry, kit.paintMaterial);
+    this.paintMesh.receiveShadow = true;
     this.structureMesh = new THREE.Mesh(kit.structuresGeometry, kit.structureMaterial);
     this.structureMesh.castShadow = true;
     this.structureMesh.receiveShadow = true;
     this.emissiveMesh = new THREE.Mesh(kit.emissiveGeometry, kit.emissiveMaterial);
     this.propsMesh = new THREE.Mesh(kit.propVariants[0], kit.structureMaterial);
     this.propsMesh.castShadow = true;
+    this.propsMesh.receiveShadow = true;
     this.farMesh = new THREE.Mesh(kit.farVariants[0], kit.farMaterial);
+    this.poolMesh = new THREE.Mesh(kit.lightPoolGeometry, kit.lightPoolMaterial);
+    this.poolMesh.renderOrder = 1;
+    this.poolMesh.visible = false;
     this.group.add(
       this.roadMesh,
       this.paintMesh,
@@ -35,6 +41,7 @@ export class HighwaySegment {
       this.emissiveMesh,
       this.propsMesh,
       this.farMesh,
+      this.poolMesh,
     );
   }
 
@@ -49,6 +56,11 @@ export class HighwaySegment {
     this.denseScenery = sceneryDensity >= 1;
     this.farMesh.visible = farTrees;
     this.applyVariant();
+  }
+
+  /** Shows the lamp light pools on the road when night factor is above zero. */
+  setNight(nightFactor: number): void {
+    this.poolMesh.visible = nightFactor > 0.04;
   }
 
   place(segmentZ: number): void {

@@ -12,7 +12,7 @@ import {
   clampPoliceAggression,
   isLostContact,
   nextPoliceState,
-  policeSpeedTarget,
+  policeChaseSpeed,
   type PoliceState,
 } from './PoliceState';
 import type { TrafficContactView } from './TrafficSystem';
@@ -45,6 +45,18 @@ export interface PoliceDebugInfo {
   maxActive: number;
   spawns: number;
   spawnViolations: number;
+  nearestGap: number | null;
+  laneChanges: number;
+  stage: number;
+  units: Array<{
+    index: number;
+    active: boolean;
+    state: string;
+    gap: number | null;
+    x: number;
+    speed: number;
+    laneTargetX: number;
+  }>;
 }
 
 interface PoliceUnit {
@@ -57,6 +69,10 @@ interface PoliceUnit {
   invulnerableTimer: number;
   aggression: number;
   laneTargetX: number;
+  /** Lateral aim from the previous step, used to count real lane changes for debug. */
+  lastAimX: number;
+  /** Smoothed lateral velocity, used only for the visual yaw during lane changes. */
+  visualYaw: number;
   attackKind: 'rear' | 'side';
   sideSign: 1 | -1;
   slotDelay: number;
@@ -68,10 +84,12 @@ const LANE_CENTERS = BALANCE.road.laneCenters;
 const LANE_COUNT = BALANCE.road.laneCount;
 const LANE_WIDTH = BALANCE.road.laneWidth;
 const ROAD_LIMIT = BALANCE.road.lateralLimit;
+const MAX_SPAWN_ATTEMPTS = 6;
 
 /**
  * Pooled police interceptors with the five-state AI (TECHNICAL_ARCHITECTURE.md §9),
- * spawning behind the player, simple traffic avoidance and takedown handling.
+ * spawning behind the player, catch-up pacing, lane changes, pursuit stage tactics
+ * (intercept lead, blocking), traffic avoidance and takedown handling.
  */
 export class PoliceSystem {
   readonly group = new THREE.Group();
@@ -84,8 +102,13 @@ export class PoliceSystem {
   private flashTime = 0;
   private flashPeriod: number = EFFECTS.sirenFlashPeriod;
   private lastPlayerS = 0;
+  private lastPlayerX = 0;
+  private playerVx = 0;
+  private stage = 1;
+  private nightFactor = 0;
   private debugSpawns = 0;
   private debugSpawnViolations = 0;
+  private debugLaneChanges = 0;
 
   constructor(
     rng: Rng,
@@ -122,6 +145,8 @@ export class PoliceSystem {
         invulnerableTimer: 0,
         aggression: 1,
         laneTargetX: 0,
+        lastAimX: 0,
+        visualYaw: 0,
         attackKind: 'rear',
         sideSign: 1,
         slotDelay: 0,
@@ -137,12 +162,29 @@ export class PoliceSystem {
     return count;
   }
 
+  /** Gap in meters to the nearest active police unit, or null when none is active. */
+  nearestGap(playerS: number): number | null {
+    let best: number | null = null;
+    for (const unit of this.units) {
+      if (!unit.active) continue;
+      const gap = Math.abs(unit.body.s - playerS);
+      if (best === null || gap < best) best = gap;
+    }
+    return best;
+  }
+
   applyProfile(config: GraphicsProfileConfig): void {
     this.maxActive = Math.min(config.maxPolice, BALANCE.police.poolSize);
   }
 
   setBlobVisible(visible: boolean): void {
     for (const unit of this.units) unit.handle.visual.setBlobVisible(visible);
+  }
+
+  /** Night factor in 0..1: drives head, tail and light bar brightness. */
+  setNight(factor: number): void {
+    this.nightFactor = Math.min(1, Math.max(0, factor));
+    for (const unit of this.units) unit.handle.setNight(this.nightFactor);
   }
 
   /** Reduced flash lowers the siren flash rate (VISUAL_DESIGN.md §7, §12). */
@@ -154,20 +196,42 @@ export class PoliceSystem {
     for (const unit of this.units) {
       unit.active = false;
       unit.slotDelay = 0;
+      unit.state = 'spawning';
+      unit.lastAimX = unit.body.x;
+      unit.visualYaw = 0;
       unit.handle.visual.root.visible = false;
       unit.handle.visual.root.rotation.set(0, 0, 0);
       unit.handle.visual.reset();
+      unit.handle.setBrake(false);
+      unit.handle.setNight(this.nightFactor);
       this.syncView(unit);
     }
     this.spawnCooldown = 0;
+    this.lastPlayerS = 0;
+    this.lastPlayerX = 0;
+    this.playerVx = 0;
+    this.stage = 1;
     this.debugSpawns = 0;
     this.debugSpawnViolations = 0;
+    this.debugLaneChanges = 0;
   }
 
   /** Advances every active unit and requests spawns up to the target count. */
-  step(dt: number, player: PlayerView, traffic: readonly TrafficContactView[], target: number): void {
+  step(
+    dt: number,
+    player: PlayerView,
+    traffic: readonly TrafficContactView[],
+    target: number,
+    stage = 1,
+  ): void {
     const p = BALANCE.police;
+    if (dt > 0) {
+      const instantVx = (player.x - this.lastPlayerX) / dt;
+      this.playerVx = lerp(this.playerVx, instantVx, Math.min(1, dt * 6));
+    }
     this.lastPlayerS = player.s;
+    this.lastPlayerX = player.x;
+    this.stage = stage;
     this.spawnCooldown = Math.max(0, this.spawnCooldown - dt);
     for (const unit of this.units) {
       if (!unit.active) unit.slotDelay = Math.max(0, unit.slotDelay - dt);
@@ -187,6 +251,7 @@ export class PoliceSystem {
         unit.stateTimer += dt;
         b.speed = Math.max(0, b.speed - p.braking * dt);
         b.s += b.speed * dt;
+        unit.visualYaw = 0;
         if (unit.stateTimer >= p.disabledTime) {
           unit.active = false;
           unit.slotDelay = p.replacementDelay;
@@ -227,16 +292,28 @@ export class PoliceSystem {
         }
       }
 
+      // Stage 2+ leads the player's lateral movement to cut off lane changes.
+      const playerLead =
+        this.stage >= 2 ? clamp(player.x + this.playerVx * 0.9, -ROAD_LIMIT, ROAD_LIMIT) : player.x;
+
       let targetX = unit.laneTargetX;
       switch (unit.state) {
         case 'spawning':
           targetX = unit.laneTargetX;
           break;
         case 'pursuing':
-          targetX = avoidLaneX ?? player.x;
+          targetX = avoidLaneX ?? playerLead;
           break;
         case 'attacking': {
-          targetX = unit.attackKind === 'rear' ? player.x : this.sideRamTarget(unit, player, gap);
+          if (unit.attackKind === 'rear') {
+            targetX = playerLead;
+          } else {
+            targetX = this.sideRamTarget(unit, player, gap);
+          }
+          // Stage 3 pressure: one unit blocks beside the player instead of lining up behind.
+          if (this.stage >= 3 && unit.attackKind === 'rear' && gap >= -2 && gap <= 22) {
+            targetX = player.x + unit.sideSign * p.blockOffset;
+          }
           break;
         }
         case 'recovering':
@@ -246,13 +323,33 @@ export class PoliceSystem {
       targetX = clamp(targetX, -ROAD_LIMIT + 0.3, ROAD_LIMIT - 0.3);
       if (unit.state === 'pursuing' && avoidLaneX !== null) unit.laneTargetX = avoidLaneX;
 
-      let targetSpeed = policeSpeedTarget(unit.state, gap, player.speed);
+      let targetSpeed = policeChaseSpeed(
+        unit.state,
+        gap,
+        player.speed,
+        unit.aggression,
+        player.nitroActive,
+      );
       if (unit.state === 'attacking') {
         targetSpeed += (unit.aggression - 1) * 1.5;
       }
+      // Stage 3 keeps up the pressure: the blocking unit is a little quicker to close.
+      if (this.stage >= 3 && unit.state === 'pursuing' && gap > p.catchUpGapStart) {
+        targetSpeed = Math.min(
+          player.nitroActive ? p.topSpeed : BALANCE.player.nitroTopSpeed - 0.5,
+          targetSpeed + p.stage3Pressure,
+        );
+      }
       targetSpeed = Math.min(targetSpeed, brakeTo);
 
-      const lateralStep = p.corneringSpeed * dt * clamp(b.speed / 15, 0, 1);
+      // Count a lane change when the lateral aim switches to a new lane (>= 1.5 m jump).
+      if (Math.abs(targetX - unit.lastAimX) > 1.5 && Math.abs(b.x - targetX) > 0.6) {
+        this.debugLaneChanges++;
+      }
+      unit.lastAimX = targetX;
+      const laneGain = 1 + (p.laneChangeRate - 2.4) * 0.15;
+      const lateralStep = p.corneringSpeed * dt * clamp(b.speed / 15, 0, 1) * laneGain;
+      const prevX = b.x;
       b.x = clamp(moveTowards(b.x, targetX, lateralStep), -ROAD_LIMIT, ROAD_LIMIT);
       if (b.speed < targetSpeed) {
         b.speed = Math.min(targetSpeed, b.speed + p.acceleration * unit.aggression * dt);
@@ -260,6 +357,12 @@ export class PoliceSystem {
         b.speed = Math.max(targetSpeed, b.speed - p.braking * dt);
       }
       b.s += b.speed * dt;
+
+      if (dt > 0) {
+        const lateralSpeed = (b.x - prevX) / dt;
+        const targetYaw = -clamp(lateralSpeed / p.corneringSpeed, -1, 1) * 0.22;
+        unit.visualYaw = lerp(unit.visualYaw, targetYaw, Math.min(1, dt * 8));
+      }
 
       const next = nextPoliceState({
         state: unit.state,
@@ -336,21 +439,38 @@ export class PoliceSystem {
         root.rotation.y += dt * 7;
         unit.handle.redLight.visible = false;
         unit.handle.blueLight.visible = false;
+        unit.handle.setBrake(true);
       } else {
-        root.rotation.y = 0;
+        root.rotation.y = unit.visualYaw;
         const red = Math.floor((this.flashTime + unit.index * 0.11) / this.flashPeriod) % 2 === 0;
         unit.handle.redLight.visible = red;
         unit.handle.blueLight.visible = !red;
+        unit.handle.setBrake(
+          unit.state === 'recovering' || (unit.view.speed < 1 && unit.state === 'spawning'),
+        );
       }
     }
   }
 
   getDebugInfo(): PoliceDebugInfo {
+    const units = this.units.map((unit) => ({
+      index: unit.index,
+      active: unit.active,
+      state: unit.state,
+      gap: unit.active ? this.lastPlayerS - unit.body.s : null,
+      x: unit.body.x,
+      speed: unit.body.speed,
+      laneTargetX: unit.laneTargetX,
+    }));
     return {
       active: this.activeCount,
       maxActive: this.maxActive,
       spawns: this.debugSpawns,
       spawnViolations: this.debugSpawnViolations,
+      nearestGap: this.nearestGap(this.lastPlayerS),
+      laneChanges: this.debugLaneChanges,
+      stage: this.stage,
+      units,
     };
   }
 
@@ -371,6 +491,7 @@ export class PoliceSystem {
     unit.laneTargetX = unit.body.x;
     if (next === 'attacking') {
       unit.attackKind = this.rng.chance(p.sideRamChance) ? 'side' : 'rear';
+      unit.sideSign = this.rng.chance(0.5) ? 1 : -1;
     }
   }
 
@@ -447,34 +568,43 @@ export class PoliceSystem {
     if (!slot) return;
 
     const playerLane = this.nearestLane(player.x);
-    const s = player.s - this.rng.range(p.spawnMinBehind, p.spawnMaxBehind);
     const startLane = this.rng.int(0, LANE_COUNT - 1);
-    for (let offset = 0; offset < LANE_COUNT; offset++) {
-      const lane = (startLane + offset) % LANE_COUNT;
-      if (lane === playerLane) continue;
-      if (!this.isLaneFree(lane, s, traffic)) continue;
+    // Try a few behind distances so traffic does not block a spawn for long.
+    for (let attempt = 0; attempt < MAX_SPAWN_ATTEMPTS; attempt++) {
+      const s = player.s - this.rng.range(p.spawnMinBehind, p.spawnMaxBehind);
+      for (let offset = 0; offset < LANE_COUNT; offset++) {
+        const lane = (startLane + offset) % LANE_COUNT;
+        if (lane === playerLane && attempt < MAX_SPAWN_ATTEMPTS - 1) continue;
+        if (!this.isLaneFree(lane, s, traffic)) continue;
 
-      slot.active = true;
-      slot.state = 'spawning';
-      slot.stateTimer = 0;
-      slot.invulnerableTimer = p.spawnInvulnerableTime;
-      slot.health = p.startHealth;
-      slot.aggression = clampPoliceAggression(this.rng.range(p.aggressionMin, p.aggressionMax));
-      slot.attackKind = 'rear';
-      slot.sideSign = this.rng.chance(0.5) ? 1 : -1;
-      slot.laneTargetX = LANE_CENTERS[lane];
-      const initialSpeed = Math.min(p.topSpeed, player.speed + 15);
-      slot.body.reset(LANE_CENTERS[lane], s, initialSpeed);
-      slot.handle.visual.reset();
-      slot.handle.visual.root.visible = true;
-      slot.handle.visual.root.rotation.set(0, 0, 0);
-      this.spawnCooldown = p.spawnCooldown;
-      this.debugSpawns++;
-      if (s > player.s - p.spawnMinBehind + 1e-6 || s < player.s - p.spawnMaxBehind - 1e-6) {
-        this.debugSpawnViolations++;
+        slot.active = true;
+        slot.state = 'spawning';
+        slot.stateTimer = 0;
+        slot.invulnerableTimer = p.spawnInvulnerableTime;
+        slot.health = p.startHealth;
+        slot.aggression = clampPoliceAggression(this.rng.range(p.aggressionMin, p.aggressionMax));
+        slot.attackKind = 'rear';
+        slot.sideSign = this.rng.chance(0.5) ? 1 : -1;
+        slot.laneTargetX = LANE_CENTERS[lane];
+        slot.visualYaw = 0;
+        // Spawn with enough pace to close on the player quickly.
+        const initialSpeed = Math.max(
+          Math.min(p.topSpeed, player.speed + 15),
+          Math.min(p.topSpeed, player.speed + 6),
+        );
+        slot.body.reset(LANE_CENTERS[lane], s, initialSpeed);
+        slot.handle.visual.reset();
+        slot.handle.setNight(this.nightFactor);
+        slot.handle.visual.root.visible = true;
+        slot.handle.visual.root.rotation.set(0, 0, 0);
+        this.spawnCooldown = p.spawnCooldown;
+        this.debugSpawns++;
+        if (s > player.s - p.spawnMinBehind + 1e-6 || s < player.s - p.spawnMaxBehind - 1e-6) {
+          this.debugSpawnViolations++;
+        }
+        this.syncView(slot);
+        return;
       }
-      this.syncView(slot);
-      return;
     }
   }
 

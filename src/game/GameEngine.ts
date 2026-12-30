@@ -8,6 +8,7 @@ import type {
   HudSnapshot,
   InputState,
   PerfSnapshot,
+  TimeOfDaySetting,
   TouchInputController,
   Volumes,
 } from '../shared/types';
@@ -18,7 +19,12 @@ import {
   nextLowerProfile,
   resolveGraphicsProfile,
 } from './config/graphicsProfiles';
-import { VISUAL } from './config/visuals';
+import {
+  advancePhase,
+  paletteAtPhase,
+  phaseForSetting,
+  type TimeOfDayPalette,
+} from './config/timeOfDay';
 import { EventBus, type GameplayEvents } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
 import { approachExp, clamp, lerp, msToKmh } from './core/math';
@@ -26,6 +32,7 @@ import { Rng, seedFromNow } from './core/Rng';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { createBlobShadowKit, type BlobShadowKit } from './render/BlobShadow';
 import { CameraRig, type CameraState } from './render/CameraRig';
+import { EnvironmentMap } from './render/EnvironmentMap';
 import { Lighting } from './render/Lighting';
 import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
@@ -41,11 +48,11 @@ import {
   type PoliceDebugInfo,
 } from './systems/PoliceSystem';
 import { ParticleSystem } from './systems/ParticleSystem';
+import { damageStage } from './systems/damage';
 import { ScoreSystem } from './systems/ScoreSystem';
 import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
-import { createPlayerCarVisual } from './vehicles/VehicleFactory';
+import { createPlayerCarVisual, type PlayerCarVisual } from './vehicles/VehicleFactory';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
-import type { VehicleVisual } from './vehicles/VehicleVisual';
 import { HighwayManager } from './world/HighwayManager';
 
 export function detectTouchDevice(): boolean {
@@ -70,6 +77,8 @@ export class GameEngine implements GameBridge {
   private readonly rig: CameraRig;
   private readonly sky: SkyDome;
   private readonly lighting: Lighting;
+  private readonly envMap: EnvironmentMap;
+  private readonly headlight: THREE.SpotLight;
   private readonly blobShadow: BlobShadowKit;
   private readonly highway: HighwayManager;
   private readonly traffic: TrafficSystem;
@@ -83,6 +92,8 @@ export class GameEngine implements GameBridge {
   private goCaptionTimer = 0;
   private lastCountdownCaption: string | null = null;
   private edgeScrapeStrength = 0;
+  /** Short timer after a barrier impact so the HUD can show a scraping warning. */
+  private edgeHitFlash = 0;
   private readonly collisions: CollisionSystem;
   private readonly score: ScoreSystem;
   private readonly director = new DifficultyDirector();
@@ -98,7 +109,7 @@ export class GameEngine implements GameBridge {
   private ending = false;
   private slowMoTimer = 0;
   private gameOverBlend = 0;
-  private readonly playerVisual: VehicleVisual;
+  private readonly playerVisual: PlayerCarVisual;
   private readonly input: InputManager;
   private readonly currentInput: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
   private hudStepCounter = 0;
@@ -111,6 +122,10 @@ export class GameEngine implements GameBridge {
   private readonly reducedMotionQuery: MediaQueryList;
 
   private snapshot: GameSnapshot;
+  private timeSetting: TimeOfDaySetting = 'dynamic';
+  private timePhase = 0;
+  private palette: TimeOfDayPalette;
+  private nightFactor = 0;
   private profileSetting: GraphicsProfileSetting = 'auto';
   private effectiveProfile: GraphicsProfile;
   private loadingElapsed = 0;
@@ -144,6 +159,10 @@ export class GameEngine implements GameBridge {
         : 'Progress may not be saved in this browser.',
     };
     this.profileSetting = loadedSave.settings.graphicsProfile;
+    this.timeSetting = loadedSave.settings.timeOfDay;
+    this.timePhase = phaseForSetting(this.timeSetting);
+    this.palette = paletteAtPhase(this.timePhase);
+    this.nightFactor = this.palette.nightFactor;
     this.reducedFlash = loadedSave.settings.reducedFlash;
     this.audio.setVolumes(loadedSave.settings.volumes);
     this.blobShadow = createBlobShadowKit();
@@ -152,14 +171,15 @@ export class GameEngine implements GameBridge {
 
     this.effectiveProfile = resolveGraphicsProfile(this.profileSetting, this.isTouchDevice);
     const config = GRAPHICS_PROFILES[this.effectiveProfile];
-    this.scene.fog = new THREE.Fog(VISUAL.fog, config.fogNear, config.fogFar);
+    this.scene.fog = new THREE.Fog(this.palette.fog, config.fogNear, config.fogFar);
 
     this.renderer = new Renderer(container, config, {
       onContextLost: this.handleContextLost,
       onContextRestored: this.handleContextRestored,
       onResize: this.handleResize,
     });
-    this.renderer.webgl.setClearColor(VISUAL.fog, 1);
+    this.renderer.webgl.setClearColor(this.palette.fog, 1);
+    this.envMap = new EnvironmentMap(this.renderer.webgl);
 
     this.rig = new CameraRig(this.renderer.containerWidth / this.renderer.containerHeight);
     this.sky = new SkyDome(config);
@@ -174,6 +194,13 @@ export class GameEngine implements GameBridge {
     this.player = new PlayerVehicle();
     this.playerVisual = createPlayerCarVisual(this.blobShadow).visual;
     this.scene.add(this.playerVisual.root);
+    // White-warm headlight cone on the road ahead; intensity follows the night factor.
+    this.headlight = new THREE.SpotLight('#fff1d6', 0, 70, 0.52, 0.65, 1.4);
+    this.headlight.position.set(0, 0.7, -1.9);
+    this.headlight.target.position.set(0, 0.05, -24);
+    this.headlight.castShadow = false;
+    this.headlight.visible = false;
+    this.playerVisual.root.add(this.headlight, this.headlight.target);
     this.police = new PoliceSystem(
       new Rng(seedFromNow()),
       this.eventBus,
@@ -219,6 +246,7 @@ export class GameEngine implements GameBridge {
     document.addEventListener('visibilitychange', this.handleVisibility);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
 
+    this.applyTimeOfDay(true);
     this.publish({
       phase: 'loading',
       loading: { progress: 0.08, label: 'Building highway...' },
@@ -293,6 +321,17 @@ export class GameEngine implements GameBridge {
     this.publish({ save, notice: null });
   }
 
+  setTimeOfDay(setting: TimeOfDaySetting): void {
+    this.timeSetting = setting;
+    this.timePhase = phaseForSetting(setting);
+    this.palette = paletteAtPhase(this.timePhase);
+    this.applyTimeOfDay(true);
+    const save = this.updateSave({
+      settings: { ...this.saveManager.save.settings, timeOfDay: setting },
+    });
+    this.publish({ save });
+  }
+
   setVolumes(volumes: Partial<Volumes>): void {
     const current = this.saveManager.save.settings.volumes;
     const merged: Volumes = {
@@ -323,7 +362,11 @@ export class GameEngine implements GameBridge {
     this.profileSetting = 'auto';
     this.autoQualityStep = 0;
     this.lastAutoStepElapsed = -10;
+    this.timeSetting = save.settings.timeOfDay;
+    this.timePhase = phaseForSetting(this.timeSetting);
+    this.palette = paletteAtPhase(this.timePhase);
     this.applyEffectiveProfile(resolveGraphicsProfile('auto', this.isTouchDevice));
+    this.applyTimeOfDay(true);
     this.audio.setVolumes(save.settings.volumes);
     this.saveManager.flush();
     this.publish({ save, notice: null });
@@ -403,6 +446,13 @@ export class GameEngine implements GameBridge {
       s: number;
       speed: number;
     }>;
+    world: {
+      timeSetting: TimeOfDaySetting;
+      timePhase: number;
+      nightFactor: number;
+      damageStage: string;
+      nearestPoliceM: number | null;
+    };
   } {
     return {
       player: {
@@ -431,6 +481,13 @@ export class GameEngine implements GameBridge {
         s: v.s,
         speed: v.speed,
       })),
+      world: {
+        timeSetting: this.timeSetting,
+        timePhase: this.timePhase,
+        nightFactor: this.nightFactor,
+        damageStage: damageStage(this.player.damage),
+        nearestPoliceM: this.police.nearestGap(this.player.body.s),
+      },
     };
   }
 
@@ -458,6 +515,7 @@ export class GameEngine implements GameBridge {
     this.highway.dispose();
     this.sky.dispose();
     this.lighting.dispose();
+    this.envMap.dispose();
     this.scene.clear();
     this.renderer.dispose();
     this.listeners.clear();
@@ -471,6 +529,15 @@ export class GameEngine implements GameBridge {
   private fixedUpdate(dt: number): void {
     const start = performance.now();
     const phase = this.snapshot.phase;
+    if (phase !== 'paused' && phase !== 'boot' && phase !== 'loading' && phase !== 'gameover') {
+      // The day/night cycle advances in the menu and during the run; Day and Night hold still.
+      this.timePhase = advancePhase(this.timePhase, dt, this.timeSetting);
+      const palette = paletteAtPhase(this.timePhase);
+      if (this.timeSetting === 'dynamic') {
+        this.palette = palette;
+        this.applyTimeOfDay(false);
+      }
+    }
     if (phase === 'menu') {
       // Idle menu: the player car cruises while the highway scrolls under the idle camera.
       this.menuAnchor += 40 * dt;
@@ -559,6 +626,27 @@ export class GameEngine implements GameBridge {
     const body = this.player.body;
     const previousPlayerS = body.s;
     const result = this.player.step(simDt, this.currentInput);
+    if (result.barrierHit) {
+      const hit = result.barrierHit;
+      const side = hit.side;
+      this.eventBus.emit('playerHit', {
+        kind: 'barrier',
+        strength: hit.strength,
+        x: side * BALANCE.road.lateralLimit,
+        z: 0.4,
+        damaged: true,
+        damage: hit.damage,
+      });
+      this.eventBus.emit('collisionSparks', {
+        x: side * (BALANCE.road.lateralLimit + 0.15),
+        z: 0.6,
+        count: 10 + Math.round(8 * hit.strength),
+        strength: hit.strength,
+      });
+      this.edgeHitFlash = 0.35;
+    } else if (this.edgeHitFlash > 0) {
+      this.edgeHitFlash = Math.max(0, this.edgeHitFlash - simDt);
+    }
     if (result.edgeSide !== 0) {
       this.edgeScrapeStrength = clamp(body.speed / BALANCE.player.topSpeed, 0, 1);
       this.eventBus.emit('edgeScrape', {
@@ -578,7 +666,13 @@ export class GameEngine implements GameBridge {
     this.playerView.x = body.x;
     this.playerView.speed = body.speed;
     this.playerView.nitroActive = this.player.nitroActive;
-    this.police.step(simDt, this.playerView, this.traffic.views, targets.policeTarget);
+    this.police.step(
+      simDt,
+      this.playerView,
+      this.traffic.views,
+      targets.policeTarget,
+      targets.stage,
+    );
     this.collisions.step(this.player);
     if (!wasEnding) {
       this.traffic.collectNearMisses(
@@ -596,6 +690,7 @@ export class GameEngine implements GameBridge {
       playerX: body.x,
       playerSpeed: body.speed,
       steer: this.currentInput.steer,
+      brake: this.currentInput.brake,
       nitroActive: this.player.nitroActive,
       edgeSide: result.edgeSide,
       damage: this.player.damage,
@@ -645,9 +740,13 @@ export class GameEngine implements GameBridge {
   };
 
   private readonly handlePlayerHitEvent = (event: GameplayEvents['playerHit']): void => {
-    this.score.handlePlayerHit(event.kind, event.damaged);
+    this.score.handlePlayerHit(event.kind, event.damaged, event.damage);
     this.audio.playHit(event.strength, event.kind);
-    if (event.strength > 0.2) this.rig.shake(event.strength * 0.8);
+    if (event.kind === 'barrier') {
+      if (event.strength > 0.25) this.rig.shake(event.strength * 0.9);
+    } else if (event.strength > 0.2) {
+      this.rig.shake(event.strength * 0.8);
+    }
   };
 
   private readonly handlePoliceDisabledEvent = (event: GameplayEvents['policeDisabled']): void => {
@@ -695,6 +794,9 @@ export class GameEngine implements GameBridge {
       damage: this.player.damage,
       pursuitStage: this.director.stage,
       activePolice: this.police.activeCount,
+      nearestPoliceM: this.police.nearestGap(body.s),
+      damageStage: damageStage(this.player.damage),
+      scraping: this.edgeScrapeStrength > 0.05 || this.edgeHitFlash > 0,
       bestScore: this.snapshot.save.stats.bestScore,
       popups: this.score.activePopups(),
       countdown: this.countdownCaption(),
@@ -710,6 +812,7 @@ export class GameEngine implements GameBridge {
 
   private resetRunState(): void {
     this.ending = false;
+    this.edgeHitFlash = 0;
     this.slowMoTimer = 0;
     this.gameOverBlend = 0;
     this.hudStepCounter = 0;
@@ -791,6 +894,7 @@ export class GameEngine implements GameBridge {
         throttle: active ? this.currentInput.throttle : 0,
         brake: active ? this.currentInput.brake : 0,
         nitroActive: active && this.player.nitroActive,
+        damage: this.player.damage,
       });
       this.traffic.render(alpha, this.player.body.s);
       this.police.render(alpha, this.player.body.s, dtSec);
@@ -810,6 +914,7 @@ export class GameEngine implements GameBridge {
         throttle: 0,
         brake: 0,
         nitroActive: false,
+        damage: 100,
       });
       cameraState = {
         mode: 'menu',
@@ -901,7 +1006,11 @@ export class GameEngine implements GameBridge {
   private applyEffectiveProfile(name: GraphicsProfile): void {
     const config = GRAPHICS_PROFILES[name];
     this.effectiveProfile = name;
-    this.scene.fog = new THREE.Fog(VISUAL.fog, config.fogNear, config.fogFar);
+    this.scene.fog = new THREE.Fog(
+      this.palette.fog,
+      config.fogNear,
+      config.fogFar * this.palette.fogScale,
+    );
     this.renderer.applyProfile(config);
     this.sky.applyProfile(config);
     this.lighting.applyProfile(config);
@@ -915,6 +1024,7 @@ export class GameEngine implements GameBridge {
     this.police.setBlobVisible(showBlob);
     this.adaptive.reset(config);
     this.renderer.setResolutionScale(this.adaptive.currentScale);
+    this.applyTimeOfDay(true);
 
     // Shadow type / enable changes require materials to recompile.
     this.scene.traverse((object) => {
@@ -981,7 +1091,37 @@ export class GameEngine implements GameBridge {
       edgeScrape: this.edgeScrapeStrength,
       nearestPoliceDistance: nearestDistance,
       nearestPoliceX: nearestX,
+      steer: this.currentInput.steer,
+      brake: this.currentInput.brake,
     });
+  }
+
+  /**
+   * Applies one time-of-day palette to the sky, lights, fog, exposure, environment map,
+   * street lamps, headlights and vehicle lamps. The environment map rebuild is throttled
+   * inside EnvironmentMap unless `force` is set.
+   */
+  private applyTimeOfDay(force: boolean): void {
+    const palette = this.palette;
+    const config = GRAPHICS_PROFILES[this.effectiveProfile];
+    this.sky.setPalette(palette);
+    this.lighting.setPalette(palette);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.set(palette.fog);
+      this.scene.fog.near = config.fogNear;
+      this.scene.fog.far = config.fogFar * palette.fogScale;
+    }
+    this.renderer.webgl.setClearColor(palette.fog, 1);
+    this.renderer.webgl.toneMappingExposure = palette.exposure;
+    this.envMap.update(this.scene, palette, force);
+    const night = palette.nightFactor;
+    this.nightFactor = night;
+    this.highway.setNight(night);
+    this.police.setNight(night);
+    this.traffic.setNight(night);
+    this.playerVisual.setNight(night);
+    this.headlight.intensity = 130 * night;
+    this.headlight.visible = night > 0.02;
   }
 
   private readonly handleBeforeUnload = (): void => {

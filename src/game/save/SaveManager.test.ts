@@ -76,6 +76,22 @@ describe('SaveManager validation and migration', () => {
     expect(validateSave({ version: 1 })).toBeNull();
   });
 
+  it('defaults time of day to dynamic, accepts all settings and rejects invalid values', () => {
+    expect(createDefaultSave().settings.timeOfDay).toBe('dynamic');
+    const valid = sampleSave();
+    for (const timeOfDay of ['day', 'night', 'dynamic'] as const) {
+      const withTime = { ...valid, settings: { ...valid.settings, timeOfDay } };
+      expect(validateSave(withTime)).toEqual(withTime);
+    }
+    expect(
+      validateSave({ ...valid, settings: { ...valid.settings, timeOfDay: 'midnight' } }),
+    ).toBeNull();
+    // A save from before the time-of-day feature loads with the dynamic default.
+    const { timeOfDay: _omit, ...olderSettings } = valid.settings;
+    const migrated = validateSave({ ...valid, settings: olderSettings });
+    expect(migrated?.settings.timeOfDay).toBe('dynamic');
+  });
+
   it('loads an empty store as defaults and a valid save as loaded', () => {
     const empty = new SaveManager(memoryStorage());
     expect(empty.load()).toEqual(createDefaultSave());

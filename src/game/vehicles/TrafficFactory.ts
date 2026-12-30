@@ -5,7 +5,7 @@ import { VehicleVisual } from './VehicleVisual';
 import type { BlobShadowKit } from '../render/BlobShadow';
 import {
   boxPart,
-  cylinderPart,
+  createDetailedWheel,
   extrudeProfile,
   mergeParts,
 } from './vehicleGeometry';
@@ -26,7 +26,6 @@ interface TrafficGeometrySet {
 }
 
 const TRIM = '#1B1D21';
-const RIM = '#9AA0A8';
 const TRAILER_WHITE = '#E6E8EB';
 const TAIL = '#FF3B2E';
 
@@ -37,9 +36,11 @@ function wheel(
   radius: number,
   width: number,
 ): void {
-  parts.push(cylinderPart(radius, width, x, radius, z, VISUAL.tire, 'x', 12));
-  parts.push(cylinderPart(radius * 0.52, width + 0.02, x, radius, z, RIM, 'x', 10));
+  const geometry = createDetailedWheel(radius, width, 4);
+  geometry.translate(x, radius, z);
+  parts.push(geometry);
 }
+
 
 function addSideWindows(
   parts: THREE.BufferGeometry[],
@@ -211,8 +212,9 @@ export function createTrafficVisualKit(): TrafficVisualKit {
 
 export interface TrafficVisualHandle {
   visual: VehicleVisual;
-  paintMaterial: THREE.MeshStandardMaterial;
+  paintMaterial: THREE.MeshPhysicalMaterial;
   setColor: (colorIndex: number) => void;
+  setNight: (factor: number) => void;
 }
 
 export function createTrafficVisual(
@@ -222,10 +224,13 @@ export function createTrafficVisual(
 ): TrafficVisualHandle {
   const set = kit.geometry[type];
   const size = BALANCE.traffic.types[type];
-  const paintMaterial = new THREE.MeshStandardMaterial({
+  const paintMaterial = new THREE.MeshPhysicalMaterial({
     color: TRAFFIC_COLORS[0],
-    roughness: 0.45,
-    metalness: 0.25,
+    roughness: 0.4,
+    metalness: 0.45,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.05,
   });
   const visual = new VehicleVisual({
     paintGeometry: set.paint,
@@ -244,6 +249,10 @@ export function createTrafficVisual(
     setColor: (colorIndex: number) => {
       const index = ((colorIndex % TRAFFIC_COLORS.length) + TRAFFIC_COLORS.length) % TRAFFIC_COLORS.length;
       paintMaterial.color.set(TRAFFIC_COLORS[index]);
+    },
+    setNight: (factor: number) => {
+      // Traffic lamps are unlit by day and glow at night; tail lamps stay red.
+      paintMaterial.envMapIntensity = 0.6 + 0.5 * factor;
     },
   };
 }

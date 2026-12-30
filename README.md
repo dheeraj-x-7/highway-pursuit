@@ -1,8 +1,9 @@
 # Highway Pursuit
 
 A browser-based 3D arcade police chase game. Drive a metallic blue sports car down a
-three-lane highway at sunset. Dodge traffic, outrun and ram police interceptors, and use
-nitro to survive as long as possible. The run ends when the car's damage reaches zero.
+three-lane highway through day, sunset, night and dawn. Dodge traffic, outrun and ram
+police interceptors, and use nitro to survive as long as possible. The run ends when the
+car's damage reaches zero.
 
 Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 
@@ -13,6 +14,37 @@ Target: 45–60 FPS on desktop and 30–60 FPS on mobile browsers.
 All phases 0–9 are complete. The repository is public (GitHub Pages on the free plan
 needs a public repository), the deploy workflow run 52458136825 passed, and the release
 tag `v1.0.0` is pushed. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Visual and gameplay overhaul (after V1.0.0)
+
+A major overhaul is committed on `main` after the V1.0.0 tag. It keeps the same gameplay
+rules and adds:
+
+- Lofted sports coupe with clearcoat paint, environment reflections, detailed wheels,
+glass, lamps and staged damage visuals (scuffs, dents, cracked windscreen, broken lamps,
+sagging suspension). Improved police interceptor (black/white livery, push bar, light bar)
+and traffic cars with clearcoat paint.
+- Time of day: **Day**, **Night** and **Dynamic** (default) in Settings. The palette
+drives sky, sun/moon, stars, fog, hemisphere and sun light, exposure, environment map,
+street lamp glow and light pools, real pooled street lights, player/police lamps and a
+player headlight spotlight.
+- Textured asphalt with tyre tracks and seams, ground texture, W-beam guardrail, concrete
+median, reflector posts, varied pines and broadleaf trees, bushes, rocks, overhead
+signs, overpasses, billboards, utility poles, far mountains, tree lines and a city
+skyline.
+- Police AI: spawn 38–64 m behind the player, catch-up pace, lane changes, pursuit lead
+(stage 2+), blocking beside the player (stage 3+), stage passed from the director. The
+HUD police count matches active units and shows the nearest police distance.
+- Barrier impacts: speed and angle based damage with its own cooldown, speed loss, bounce
+off the barrier, sparks, camera shake, metallic sound and a `BARRIER -N%` popup. Traffic
+and police hits also show a `HIT -N%` popup. Damage stages read Clean / Light / Moderate /
+Severe / Critical in the HUD; severe and critical damage lower acceleration and top speed.
+- Damage smoke stages (light haze, thicker grey, heavy dark smoke with embers), brake and
+steering tyre smoke, gear-based engine pitch, tyre screech, brake hiss and speed wind in
+the synthesized audio.
+
+See [docs/OVERHAUL_NOTES.md](docs/OVERHAUL_NOTES.md) for the change list, measured results
+and items that still need a manual check.
 
 ## Setup
 
@@ -127,6 +159,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) | Phase 8 measured desktop, adaptive, memory and mobile-emulation results and limits |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Static hosting, GitHub Pages workflow, portal zip and post-deploy checklist |
 | [docs/RELEASE_NOTES_V1.md](docs/RELEASE_NOTES_V1.md) | V1.0.0 release notes |
+| [docs/OVERHAUL_NOTES.md](docs/OVERHAUL_NOTES.md) | Post-V1.0.0 visual and gameplay overhaul: changes, measurements, open checks |
 | [docs/PORTAL_PACKAGE.md](docs/PORTAL_PACKAGE.md) | Portal description, controls and credits text |
 | [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 

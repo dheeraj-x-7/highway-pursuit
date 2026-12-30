@@ -1,11 +1,13 @@
 /** Gameplay facts emitted inside the engine and consumed by score, audio and effects. */
 export interface GameplayEvents {
   playerHit: {
-    kind: 'traffic' | 'police' | 'nitroRam';
+    kind: 'traffic' | 'police' | 'nitroRam' | 'barrier';
     strength: number;
     x: number;
     z: number;
     damaged: boolean;
+    /** Damage taken by the player on this hit (0 when absorbed by the mercy window). */
+    damage: number;
   };
   collisionSparks: { x: number; z: number; count: number; strength: number };
   nearMiss: { side: -1 | 1; x: number; z: number };

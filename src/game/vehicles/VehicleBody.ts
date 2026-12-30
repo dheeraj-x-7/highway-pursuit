@@ -52,39 +52,49 @@ export class VehicleBody {
 
   /**
    * One fixed-step of player-style driving: speed, steering, lateral limits, edge scrub
-   * and forward integration. Returns which road edge was hit, if any.
+   * and forward integration. Returns which road edge was hit, if any. Damage can lower
+   * acceleration and top speed through the optional factors (both 1 at full health).
    */
-  driveStep(dt: number, input: InputState, nitroActive: boolean): EdgeSide {
+  driveStep(
+    dt: number,
+    input: InputState,
+    nitroActive: boolean,
+    accelFactor = 1,
+    topSpeedFactor = 1,
+  ): EdgeSide {
     this.capturePrevious();
     const p = BALANCE.player;
     const throttle = clamp(input.throttle, 0, 1);
     const brake = clamp(input.brake, 0, 1);
+    const topSpeed = p.topSpeed * topSpeedFactor;
+    const nitroTopSpeed = p.nitroTopSpeed * topSpeedFactor;
+    const acceleration = p.acceleration * accelFactor;
+    const nitroAcceleration = p.nitroAcceleration * Math.min(1, accelFactor + 0.1);
 
     if (brake > 0) {
       if (this.speed > p.minCrawlSpeed) {
         this.speed = Math.max(p.minCrawlSpeed, this.speed - p.braking * brake * dt);
       }
     } else if (nitroActive) {
-      if (this.speed < p.nitroTopSpeed) {
+      if (this.speed < nitroTopSpeed) {
         this.speed = Math.min(
-          p.nitroTopSpeed,
-          this.speed + this.accelerationAt(p.nitroTopSpeed - this.speed, p.nitroAcceleration) * dt,
+          nitroTopSpeed,
+          this.speed + this.accelerationAt(nitroTopSpeed - this.speed, nitroAcceleration) * dt,
         );
-      } else if (this.speed > p.nitroTopSpeed) {
-        this.speed = Math.max(p.nitroTopSpeed, this.speed - p.overspeedDecel * dt);
+      } else if (this.speed > nitroTopSpeed) {
+        this.speed = Math.max(nitroTopSpeed, this.speed - p.overspeedDecel * dt);
       }
     } else if (throttle > 0) {
-      if (this.speed < p.topSpeed) {
+      if (this.speed < topSpeed) {
         this.speed = Math.min(
-          p.topSpeed,
-          this.speed +
-            this.accelerationAt(p.topSpeed - this.speed, p.acceleration) * throttle * dt,
+          topSpeed,
+          this.speed + this.accelerationAt(topSpeed - this.speed, acceleration) * throttle * dt,
         );
-      } else if (this.speed > p.topSpeed) {
-        this.speed = Math.max(p.topSpeed, this.speed - p.overspeedDecel * dt);
+      } else if (this.speed > topSpeed) {
+        this.speed = Math.max(topSpeed, this.speed - p.overspeedDecel * dt);
       }
     } else {
-      const decel = this.speed > p.topSpeed ? p.overspeedDecel : p.coast;
+      const decel = this.speed > topSpeed ? p.overspeedDecel : p.coast;
       this.speed = Math.max(0, this.speed - decel * dt);
     }
 

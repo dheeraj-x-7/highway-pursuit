@@ -1,24 +1,124 @@
 import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import { VISUAL } from '../config/visuals';
-import { VehicleVisual } from './VehicleVisual';
 import type { BlobShadowKit } from '../render/BlobShadow';
+import { VehicleVisual, type VehicleVisualParts, type VehicleVisualState } from './VehicleVisual';
 import {
+  archLip,
+  beamYZ,
   boxPart,
-  createWheelGeometry,
+  createDetailedWheel,
   cylinderPart,
-  extrudeProfile,
+  loftBody,
   mergeParts,
+  plainBox,
+  type LoftStation,
 } from './vehicleGeometry';
 
 export interface PoliceVisualHandle {
-  visual: VehicleVisual;
+  visual: PoliceVisual;
   redLight: THREE.Mesh;
   blueLight: THREE.Mesh;
+  setNight: (factor: number) => void;
+  setBrake: (active: boolean) => void;
   dispose: () => void;
 }
 
-/** Placeholder police interceptor: black sedan with white roof/doors and a light bar. */
+interface PoliceParts extends VehicleVisualParts {
+  whiteGeometry: THREE.BufferGeometry;
+  whiteMaterial: THREE.Material;
+  tailGeometry: THREE.BufferGeometry;
+  tailMaterial: THREE.MeshBasicMaterial;
+  headLeftGeometry: THREE.BufferGeometry;
+  headLeftMaterial: THREE.MeshBasicMaterial;
+  glassGeometry: THREE.BufferGeometry;
+  glassMaterial: THREE.Material;
+}
+
+/** Police interceptor visual with night lamps, brake lamps and a flashing light bar. */
+export class PoliceVisual extends VehicleVisual {
+  private readonly headMaterial: THREE.MeshBasicMaterial;
+  private readonly headLeftMaterial: THREE.MeshBasicMaterial;
+  private readonly tailMaterial: THREE.MeshBasicMaterial;
+  private nightFactor = 0;
+  private brake = false;
+
+  constructor(parts: PoliceParts) {
+    super(parts);
+    this.headMaterial = parts.lightMaterial as THREE.MeshBasicMaterial;
+    this.headLeftMaterial = parts.headLeftMaterial;
+    this.tailMaterial = parts.tailMaterial;
+    const white = new THREE.Mesh(parts.whiteGeometry, parts.whiteMaterial);
+    white.castShadow = true;
+    const tail = new THREE.Mesh(parts.tailGeometry, this.tailMaterial);
+    const headLeft = new THREE.Mesh(parts.headLeftGeometry, this.headLeftMaterial);
+    this.chassis.add(white, tail, headLeft);
+    this.applyLamps();
+  }
+
+  setNight(factor: number): void {
+    this.nightFactor = Math.min(1, Math.max(0, factor));
+    this.applyLamps();
+  }
+
+  setBrake(active: boolean): void {
+    if (this.brake === active) return;
+    this.brake = active;
+    this.applyLamps();
+  }
+
+  override update(
+    dt: number,
+    alpha: number,
+    previousX: number,
+    x: number,
+    state: VehicleVisualState,
+  ): void {
+    super.update(dt, alpha, previousX, x, state);
+    this.setBrake(state.brake > 0 || state.speed < 1);
+  }
+
+  private applyLamps(): void {
+    const n = this.nightFactor;
+    const glow = 0.85 + 0.35 * n;
+    this.headMaterial.color.setRGB(1.0 * glow, 0.94 * glow, 0.8 * glow);
+    this.headLeftMaterial.color.setRGB(1.0 * glow, 0.94 * glow, 0.8 * glow);
+    const base = (0.62 + 0.38 * n) * (this.brake ? 1.85 + 0.7 * n : 1);
+    this.tailMaterial.color.setRGB(
+      Math.min(2.6, 1.0 * base),
+      Math.min(2.2, 0.16 * base),
+      Math.min(2.0, 0.12 * base),
+    );
+  }
+}
+
+const BODY_STATIONS: readonly LoftStation[] = [
+  { z: -2.45, wB: 0.78, wT: 0.74, yB: 0.34, yT: 0.62 },
+  { z: -2.32, wB: 0.92, wT: 0.88, yB: 0.28, yT: 0.74 },
+  { z: -1.75, wB: 0.98, wT: 0.95, yB: 0.24, yT: 0.88 },
+  { z: -1.0, wB: 1.0, wT: 0.96, yB: 0.22, yT: 0.94 },
+  { z: 0.0, wB: 1.0, wT: 0.96, yB: 0.22, yT: 0.96 },
+  { z: 1.0, wB: 1.0, wT: 0.95, yB: 0.22, yT: 0.98 },
+  { z: 1.9, wB: 0.96, wT: 0.92, yB: 0.24, yT: 0.98 },
+  { z: 2.35, wB: 0.86, wT: 0.84, yB: 0.3, yT: 0.94 },
+  { z: 2.45, wB: 0.72, wT: 0.7, yB: 0.36, yT: 0.86 },
+];
+
+const CABIN_STATIONS: readonly LoftStation[] = [
+  { z: -0.95, wB: 0.86, wT: 0.78, yB: 0.9, yT: 1.0 },
+  { z: -0.35, wB: 0.88, wT: 0.76, yB: 0.9, yT: 1.36 },
+  { z: 0.55, wB: 0.88, wT: 0.76, yB: 0.9, yT: 1.42 },
+  { z: 1.35, wB: 0.86, wT: 0.74, yB: 0.9, yT: 1.36 },
+  { z: 1.85, wB: 0.8, wT: 0.7, yB: 0.92, yT: 1.08 },
+];
+
+const ROOF_STATIONS: readonly LoftStation[] = [
+  { z: -0.32, wB: 0.77, wT: 0.75, yB: 1.35, yT: 1.38 },
+  { z: 0.55, wB: 0.77, wT: 0.75, yB: 1.41, yT: 1.445 },
+  { z: 1.32, wB: 0.75, wT: 0.73, yB: 1.35, yT: 1.38 },
+];
+
+/** Original procedural police interceptor: black body, white roof/doors, push bar, light bar. */
 export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualHandle {
   const p = BALANCE.police;
   const width = p.width;
@@ -26,123 +126,211 @@ export function createPoliceCarVisual(blobShadow?: BlobShadowKit): PoliceVisualH
   const half = width / 2;
   const halfL = length / 2;
 
-  const paintGeometry = extrudeProfile(
-    [
-      [halfL, 0.26],
-      [halfL, 0.62],
-      [halfL - 0.25, 0.8],
-      [1.1, 0.9],
-      [0.45, 1.4],
-      [-0.9, 1.42],
-      [-1.6, 1.0],
-      [-halfL, 0.88],
-      [-halfL, 0.26],
-    ],
-    width,
-  );
+  const body = loftBody(BODY_STATIONS);
+  body.deleteAttribute('uv');
+  const paintParts: THREE.BufferGeometry[] = [body];
+  // Painted bumpers are body colour.
+  paintParts.push(plainBox(1.72, 0.12, 0.22, 0, 0.34, -halfL + 0.06));
+  paintParts.push(plainBox(1.7, 0.14, 0.2, 0, 0.38, halfL - 0.06));
+  // Side mirrors.
+  paintParts.push(plainBox(0.2, 0.08, 0.13, half + 0.09, 1.02, -0.85));
+  paintParts.push(plainBox(0.2, 0.08, 0.13, -half - 0.09, 1.02, -0.85));
+  const paintGeometry = mergeParts(paintParts);
+
+  // White roof skin and front door panels.
+  const roof = loftBody(ROOF_STATIONS);
+  roof.deleteAttribute('uv');
+  const whiteParts: THREE.BufferGeometry[] = [roof];
+  whiteParts.push(plainBox(0.035, 0.46, 1.2, half + 0.008, 0.86, -0.05));
+  whiteParts.push(plainBox(0.035, 0.46, 1.2, -half - 0.008, 0.86, -0.05));
+  // White front fender stripes.
+  whiteParts.push(plainBox(0.03, 0.1, 0.85, half + 0.01, 0.72, -1.35));
+  whiteParts.push(plainBox(0.03, 0.1, 0.85, -half - 0.01, 0.72, -1.35));
+  const whiteGeometry = mergeParts(whiteParts);
+
+  // Cabin glass shell.
+  const cabin = loftBody(CABIN_STATIONS);
+  cabin.deleteAttribute('uv');
+  const glassGeometry = mergeParts([cabin]);
 
   const detailGeometry = mergeParts([
-    // White roof and front doors.
-    boxPart(1.56, 0.03, 1.32, 0, 1.425, 0.22, VISUAL.interceptorWhite),
-    boxPart(0.025, 0.52, 1.05, half + 0.004, 0.74, -0.62, VISUAL.interceptorWhite),
-    boxPart(0.025, 0.52, 1.05, -half - 0.004, 0.74, -0.62, VISUAL.interceptorWhite),
-    // Glass.
-    boxPart(0.02, 0.25, 1.4, half + 0.012, 1.12, 0.2, VISUAL.glass),
-    boxPart(0.02, 0.25, 1.4, -half - 0.012, 1.12, 0.2, VISUAL.glass),
-    boxPart(1.48, 0.02, 0.66, 0, 1.185, -0.62, VISUAL.glass, -0.52),
-    boxPart(1.48, 0.02, 0.58, 0, 1.175, 1.12, VISUAL.glass, 0.56),
-    // Push bar, trim and bumpers.
-    boxPart(1.7, 0.3, 0.09, 0, 0.55, -halfL - 0.07, VISUAL.interceptorBlack),
-    boxPart(0.09, 0.5, 0.09, 0.55, 0.6, -halfL - 0.1, VISUAL.interceptorBlack),
-    boxPart(0.09, 0.5, 0.09, -0.55, 0.6, -halfL - 0.1, VISUAL.interceptorBlack),
-    boxPart(width - 0.08, 0.16, 0.07, 0, 0.38, halfL + 0.01, VISUAL.interceptorBlack),
-    boxPart(width - 0.08, 0.16, 0.07, 0, 0.38, -halfL - 0.005, VISUAL.interceptorBlack),
-    boxPart(0.36, 0.12, 0.03, 0, 0.6, halfL + 0.045, '#C9CED6'),
-    boxPart(0.16, 0.07, 0.11, half + 0.08, 1.0, -0.38, VISUAL.interceptorBlack),
-    boxPart(0.16, 0.07, 0.11, -half - 0.08, 1.0, -0.38, VISUAL.interceptorBlack),
-    // Light bar base and exhaust tips.
-    boxPart(1.2, 0.06, 0.3, 0, 1.46, 0.15, VISUAL.interceptorBlack),
-    cylinderPart(0.045, 0.14, 0.45, 0.3, halfL + 0.03, VISUAL.rim, 'z', 8),
-    cylinderPart(0.045, 0.14, -0.45, 0.3, halfL + 0.03, VISUAL.rim, 'z', 8),
+    // A, B, C pillars and door frames.
+    beamYZ(0.8, 0.98, -0.9, 1.33, -0.34, 0.055, 0.06, VISUAL.interceptorBlack),
+    beamYZ(-0.8, 0.98, -0.9, 1.33, -0.34, 0.055, 0.06, VISUAL.interceptorBlack),
+    beamYZ(0.82, 0.96, 0.2, 1.38, 0.2, 0.045, 0.07, VISUAL.interceptorBlack),
+    beamYZ(-0.82, 0.96, 0.2, 1.38, 0.2, 0.045, 0.07, VISUAL.interceptorBlack),
+    beamYZ(0.78, 1.0, 1.25, 1.32, 1.8, 0.055, 0.07, VISUAL.interceptorBlack),
+    beamYZ(-0.78, 1.0, 1.25, 1.32, 1.8, 0.055, 0.07, VISUAL.interceptorBlack),
+    // Side skirts and wheel arch lips.
+    boxPart(0.06, 0.13, 2.6, half + 0.006, 0.24, 0.05, VISUAL.interceptorBlack),
+    boxPart(0.06, 0.13, 2.6, -half - 0.006, 0.24, 0.05, VISUAL.interceptorBlack),
+    archLip(half + 0.006, 0.36, -1.5, 0.44, 0.03, VISUAL.interceptorBlack),
+    archLip(-half - 0.006, 0.36, -1.5, 0.44, 0.03, VISUAL.interceptorBlack),
+    archLip(half + 0.006, 0.36, 1.5, 0.44, 0.03, VISUAL.interceptorBlack),
+    archLip(-half - 0.006, 0.36, 1.5, 0.44, 0.03, VISUAL.interceptorBlack),
+    // Heavy push bar: uprights, two cross bars and the ram pad.
+    boxPart(0.1, 0.56, 0.1, 0.58, 0.62, -halfL - 0.12, VISUAL.interceptorBlack),
+    boxPart(0.1, 0.56, 0.1, -0.58, 0.62, -halfL - 0.12, VISUAL.interceptorBlack),
+    boxPart(1.46, 0.1, 0.1, 0, 0.86, -halfL - 0.13, '#23262b'),
+    boxPart(1.46, 0.1, 0.1, 0, 0.48, -halfL - 0.13, '#23262b'),
+    boxPart(0.7, 0.5, 0.05, 0, 0.66, -halfL - 0.18, '#1b1d21'),
+    // Rear bumper guard and diffuser.
+    boxPart(width - 0.1, 0.16, 0.1, 0, 0.4, halfL + 0.04, VISUAL.interceptorBlack),
+    boxPart(1.1, 0.14, 0.05, 0, 0.42, -halfL - 0.01, '#121316'),
+    // Grille, rear plate and exhaust tips.
+    boxPart(0.9, 0.16, 0.05, 0, 0.62, -halfL + 0.01, '#0d0e11'),
+    boxPart(0.44, 0.12, 0.03, 0, 0.62, halfL + 0.022, '#C9CED6'),
+    cylinderPart(0.05, 0.14, 0.45, 0.32, halfL + 0.02, '#9BA1A9', 'z', 10),
+    cylinderPart(0.05, 0.14, -0.45, 0.32, halfL + 0.02, '#9BA1A9', 'z', 10),
+    // Light bar base and antenna.
+    boxPart(1.28, 0.07, 0.3, 0, 1.48, 0.28, VISUAL.interceptorBlack),
+    cylinderPart(0.012, 0.7, -0.5, 1.78, 0.85, '#15171a', 'y', 6),
+    // Number plate style door marking (white "unit" block).
+    boxPart(0.02, 0.16, 0.5, half + 0.03, 0.72, -0.05, '#d7dbe0'),
+    boxPart(0.02, 0.16, 0.5, -half - 0.03, 0.72, -0.05, '#d7dbe0'),
+    // A-pillar spotlights.
+    cylinderPart(0.07, 0.16, 0.72, 1.12, -0.95, '#1d1f23', 'z', 10),
+    cylinderPart(0.07, 0.16, -0.72, 1.12, -0.95, '#1d1f23', 'z', 10),
   ]);
 
-  const lightGeometry = mergeParts([
-    boxPart(1.56, 0.09, 0.05, 0, 0.68, halfL + 0.025, VISUAL.tailLight),
-    boxPart(0.34, 0.08, 0.05, 0.6, 0.56, -halfL - 0.03, VISUAL.headlight),
-    boxPart(0.34, 0.08, 0.05, -0.6, 0.56, -halfL - 0.03, VISUAL.headlight),
+  const headMaterial = new THREE.MeshBasicMaterial({ color: VISUAL.headlight, toneMapped: false });
+  const headLeftMaterial = new THREE.MeshBasicMaterial({ color: VISUAL.headlight, toneMapped: false });
+  const tailMaterial = new THREE.MeshBasicMaterial({ color: VISUAL.tailLight, toneMapped: false });
+
+  const rightHeadGeometry = mergeParts([
+    boxPart(0.4, 0.09, 0.06, 0.6, 0.7, -halfL - 0.01, '#ffffff'),
+    boxPart(0.14, 0.05, 0.05, 0.82, 0.58, -halfL + 0.01, '#ffffff'),
+  ]);
+  const headLeftGeometry = mergeParts([
+    boxPart(0.4, 0.09, 0.06, -0.6, 0.7, -halfL - 0.01, '#ffffff'),
+    boxPart(0.14, 0.05, 0.05, -0.82, 0.58, -halfL + 0.01, '#ffffff'),
+  ]);
+  const tailGeometry = mergeParts([
+    boxPart(0.5, 0.09, 0.05, 0.52, 0.78, halfL + 0.005, '#ffffff'),
+    boxPart(0.5, 0.09, 0.05, -0.52, 0.78, halfL + 0.005, '#ffffff'),
+    boxPart(0.3, 0.035, 0.05, 0.56, 0.84, halfL - 0.02, '#ffffff'),
+    boxPart(0.3, 0.035, 0.05, -0.56, 0.84, halfL - 0.02, '#ffffff'),
   ]);
 
-  const wheelRadius = 0.35;
-  const wheelGeometry = createWheelGeometry(wheelRadius, 0.28);
+  const wheelRadius = 0.36;
+  const wheelGeometry = createDetailedWheel(wheelRadius, 0.28, 5);
 
-  const paintMaterial = new THREE.MeshStandardMaterial({
+  const paintMaterial = new THREE.MeshPhysicalMaterial({
     color: VISUAL.interceptorBlack,
-    roughness: 0.38,
-    metalness: 0.35,
+    metalness: 0.65,
+    roughness: 0.34,
+    clearcoat: 1,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.25,
+  });
+  const whiteMaterial = new THREE.MeshPhysicalMaterial({
+    color: VISUAL.interceptorWhite,
+    metalness: 0.2,
+    roughness: 0.32,
+    clearcoat: 1,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.15,
+  });
+  const glassMaterial = new THREE.MeshPhysicalMaterial({
+    color: '#0b1119',
+    metalness: 0.4,
+    roughness: 0.06,
+    clearcoat: 1,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 2.2,
   });
   const detailMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.5,
-    metalness: 0.2,
+    metalness: 0.32,
   });
-  const lightMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
   const wheelMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.62,
-    metalness: 0.35,
+    roughness: 0.55,
+    metalness: 0.45,
   });
 
-  const visual = new VehicleVisual({
+  const visual = new PoliceVisual({
     paintGeometry,
     detailGeometry,
-    lightGeometry,
+    lightGeometry: rightHeadGeometry,
     wheelGeometry,
     wheelPositions: [
-      { x: 0.92, y: wheelRadius, z: -1.5 },
-      { x: -0.92, y: wheelRadius, z: -1.5 },
-      { x: 0.92, y: wheelRadius, z: 1.5 },
-      { x: -0.92, y: wheelRadius, z: 1.5 },
+      { x: 0.9, y: wheelRadius, z: -1.5 },
+      { x: -0.9, y: wheelRadius, z: -1.5 },
+      { x: 0.9, y: wheelRadius, z: 1.5 },
+      { x: -0.9, y: wheelRadius, z: 1.5 },
     ],
     paintMaterial,
     detailMaterial,
-    lightMaterial,
+    lightMaterial: headMaterial,
     wheelMaterial,
     wheelRadius,
     wheelSteerAngle: 0.28,
     blobShadow: blobShadow ? { kit: blobShadow, width, length } : undefined,
     ownedResources: [
       paintGeometry,
+      whiteGeometry,
+      glassGeometry,
       detailGeometry,
-      lightGeometry,
+      rightHeadGeometry,
+      headLeftGeometry,
+      tailGeometry,
       wheelGeometry,
       paintMaterial,
+      whiteMaterial,
+      glassMaterial,
       detailMaterial,
-      lightMaterial,
+      headMaterial,
+      headLeftMaterial,
+      tailMaterial,
       wheelMaterial,
     ],
+    whiteGeometry,
+    whiteMaterial,
+    tailGeometry,
+    tailMaterial,
+    headLeftGeometry,
+    headLeftMaterial,
+    glassGeometry,
+    glassMaterial,
   });
 
-  const redGeometry = new THREE.BoxGeometry(0.5, 0.12, 0.24);
-  const blueGeometry = new THREE.BoxGeometry(0.5, 0.12, 0.24);
+  // Glass hull added once here (dark clearcoat shell).
+  const glass = new THREE.Mesh(glassGeometry, glassMaterial);
+  glass.castShadow = true;
+  visual.chassis.add(glass);
+
+  // Flashing light bar: red on the left, blue on the right, with a white centre module.
+  const redGeometry = new THREE.BoxGeometry(0.5, 0.13, 0.26);
+  const blueGeometry = new THREE.BoxGeometry(0.5, 0.13, 0.26);
   const redMaterial = new THREE.MeshBasicMaterial({ color: VISUAL.sirenRed, toneMapped: false });
   const blueMaterial = new THREE.MeshBasicMaterial({ color: VISUAL.sirenBlue, toneMapped: false });
   const redLight = new THREE.Mesh(redGeometry, redMaterial);
-  redLight.position.set(-0.31, 1.55, 0.15);
+  redLight.position.set(-0.34, 1.585, 0.28);
   const blueLight = new THREE.Mesh(blueGeometry, blueMaterial);
-  blueLight.position.set(0.31, 1.55, 0.15);
-  visual.root.add(redLight, blueLight);
+  blueLight.position.set(0.34, 1.585, 0.28);
+  const centreGeometry = new THREE.BoxGeometry(0.18, 0.11, 0.24);
+  const centreMaterial = new THREE.MeshBasicMaterial({ color: '#f2f5ff', toneMapped: false });
+  const centre = new THREE.Mesh(centreGeometry, centreMaterial);
+  centre.position.set(0, 1.58, 0.28);
+  visual.root.add(redLight, blueLight, centre);
   visual.root.visible = false;
 
   return {
     visual,
     redLight,
     blueLight,
+    setNight: (factor: number) => visual.setNight(factor),
+    setBrake: (active: boolean) => visual.setBrake(active),
     dispose: () => {
       visual.dispose();
       redGeometry.dispose();
       blueGeometry.dispose();
       redMaterial.dispose();
       blueMaterial.dispose();
+      centreGeometry.dispose();
+      centreMaterial.dispose();
     },
   };
 }

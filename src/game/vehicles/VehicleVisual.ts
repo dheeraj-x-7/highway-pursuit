@@ -8,6 +8,8 @@ export interface VehicleVisualState {
   throttle: number;
   brake: number;
   nitroActive: boolean;
+  /** Player damage in 0..1 (0 = undamaged, 1 = destroyed). Optional for other cars. */
+  damage?: number;
 }
 
 export interface VehicleVisualParts {
@@ -29,23 +31,22 @@ export interface VehicleVisualParts {
 }
 
 /**
- * Visual car: one merged paint mesh, optional detail and light meshes, and optional
- * animated wheels. Visual body roll, pitch and yaw never change the gameplay collision box.
+ * Visual car: merged paint/detail/light meshes and animated wheels. Visual body roll,
+ * pitch and yaw never change the gameplay collision box.
  */
 export class VehicleVisual {
   readonly root = new THREE.Group();
-  private readonly chassis = new THREE.Group();
-  private readonly wheels: THREE.Mesh[] = [];
+  readonly chassis = new THREE.Group();
+  readonly wheels: THREE.Mesh[] = [];
+  protected wheelRoll = 0;
+  protected pitch = 0;
+  protected roll = 0;
+  protected yaw = 0;
+  protected currentX = 0;
+  protected readonly wheelRadius: number;
+  protected readonly wheelSteerAngle: number;
+  protected readonly ownedResources: Array<{ dispose(): void }>;
   private readonly blobMesh: THREE.Mesh | null = null;
-  private readonly wheelRadius: number;
-  private readonly wheelSteerAngle: number;
-  private readonly ownedResources: Array<{ dispose(): void }>;
-
-  private wheelRoll = 0;
-  private pitch = 0;
-  private roll = 0;
-  private yaw = 0;
-  private currentX = 0;
 
   constructor(parts: VehicleVisualParts) {
     this.root.name = 'vehicle';
@@ -106,6 +107,7 @@ export class VehicleVisual {
     this.currentX = 0;
     this.root.position.set(0, 0, 0);
     this.chassis.rotation.set(0, 0, 0);
+    this.chassis.position.set(0, 0, 0);
     for (const wheel of this.wheels) wheel.rotation.set(0, 0, 0);
   }
 
@@ -121,17 +123,18 @@ export class VehicleVisual {
     this.root.position.z = 0;
 
     const speedRatio = clamp(state.speed / 66.7, 0, 1.2);
-    const targetRoll = state.steer * 0.055 * Math.min(1, speedRatio);
+    // Body roll leans outward in a turn; braking dips the nose; throttle lifts it.
+    const targetRoll = state.steer * 0.065 * Math.min(1, speedRatio);
     const targetPitch = state.nitroActive
       ? 0.035
       : state.brake > 0 && state.speed > 4
-        ? -0.045
+        ? -0.05
         : state.throttle > 0
           ? 0.018
           : 0;
     this.roll = approachExp(this.roll, targetRoll, dt, 0.09);
     this.pitch = approachExp(this.pitch, targetPitch, dt, 0.12);
-    this.yaw = approachExp(this.yaw, -state.steer * 0.05, dt, 0.1);
+    this.yaw = approachExp(this.yaw, -state.steer * 0.055, dt, 0.1);
     this.chassis.rotation.set(this.pitch, this.yaw, this.roll);
 
     if (this.wheels.length > 0) {

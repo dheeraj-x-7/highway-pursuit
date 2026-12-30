@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GraphicsProfileConfig } from '../config/graphicsProfiles';
-import { SUN_DIRECTION, VISUAL } from '../config/visuals';
+import type { TimeOfDayPalette } from '../config/timeOfDay';
 
 const VERTEX_SHADER = /* glsl */ `
   varying vec3 vDir;
@@ -20,20 +20,46 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uFog;
   uniform vec3 uSunDir;
   uniform float uShowSunDisc;
+  uniform float uMoon;
+  uniform float uStars;
   varying vec3 vDir;
+
+  float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
 
   void main() {
     vec3 d = normalize(vDir);
     float h = d.y;
-    vec3 col = mix(uHorizon, uMidB, smoothstep(0.0, 0.10, h));
-    col = mix(col, uMidA, smoothstep(0.05, 0.24, h));
-    col = mix(col, uZenith, smoothstep(0.16, 0.64, h));
+    vec3 col = mix(uHorizon, uMidB, smoothstep(0.0, 0.11, h));
+    col = mix(col, uMidA, smoothstep(0.05, 0.26, h));
+    col = mix(col, uZenith, smoothstep(0.16, 0.68, h));
 
-    float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-    col += uSunGlow * pow(sunDot, 10.0) * 0.42;
-    col += uHorizon * pow(sunDot, 3.0) * 0.12;
-    float disc = smoothstep(0.99905, 0.99955, sunDot) * uShowSunDisc;
-    col = mix(col, uSunDiscColor * 1.35, disc);
+    // Stars fade in at night, above the horizon haze.
+    if (uStars > 0.01 && h > 0.03) {
+      vec3 cell = floor(d * 170.0);
+      float rnd = hash(cell);
+      if (rnd > 0.9935) {
+        float bright = (rnd - 0.9935) / 0.0065;
+        float fade = smoothstep(0.03, 0.2, h) * uStars;
+        col += vec3(0.78, 0.85, 1.0) * bright * fade * 0.85;
+      }
+    }
+
+    vec3 sunDir = normalize(uSunDir);
+    float sunDot = max(dot(d, sunDir), 0.0);
+    float above = smoothstep(-0.14, 0.03, sunDir.y);
+    float glowStrength = mix(0.42, 0.12, uMoon) * above;
+    col += uSunGlow * pow(sunDot, 10.0) * glowStrength;
+    col += uHorizon * pow(sunDot, 3.0) * 0.12 * above;
+
+    float discEdge = mix(0.99905, 0.9993, uMoon);
+    float discEdge2 = mix(0.99955, 0.99968, uMoon);
+    float disc = smoothstep(discEdge, discEdge2, sunDot) * uShowSunDisc * above;
+    vec3 discColor = uSunDiscColor * mix(1.35, 0.95, uMoon);
+    col = mix(col, discColor, disc);
 
     col = mix(uFog, col, smoothstep(-0.05, 0.015, h));
     gl_FragColor = vec4(col, 1.0);
@@ -52,15 +78,17 @@ export class SkyDome {
       vertexShader: VERTEX_SHADER,
       fragmentShader: FRAGMENT_SHADER,
       uniforms: {
-        uZenith: { value: new THREE.Color(VISUAL.skyZenith) },
-        uMidA: { value: new THREE.Color(VISUAL.skyMidA) },
-        uMidB: { value: new THREE.Color(VISUAL.skyMidB) },
-        uHorizon: { value: new THREE.Color(VISUAL.skyHorizon) },
-        uSunGlow: { value: new THREE.Color(VISUAL.sunGlow) },
-        uSunDiscColor: { value: new THREE.Color(VISUAL.sunDisc) },
-        uFog: { value: new THREE.Color(VISUAL.fog) },
-        uSunDir: { value: new THREE.Vector3(...SUN_DIRECTION).normalize() },
+        uZenith: { value: new THREE.Color('#22315C') },
+        uMidA: { value: new THREE.Color('#6A4C93') },
+        uMidB: { value: new THREE.Color('#C75B7A') },
+        uHorizon: { value: new THREE.Color('#FF9E6D') },
+        uSunGlow: { value: new THREE.Color('#FFD3A5') },
+        uSunDiscColor: { value: new THREE.Color('#FFF1D6') },
+        uFog: { value: new THREE.Color('#E89B7A') },
+        uSunDir: { value: new THREE.Vector3(-0.24, 0.105, -0.965).normalize() },
         uShowSunDisc: { value: config.sunBillboard ? 1 : 0 },
+        uMoon: { value: 0 },
+        uStars: { value: 0 },
       },
       side: THREE.BackSide,
       depthWrite: false,
@@ -82,6 +110,20 @@ export class SkyDome {
     this.mesh.geometry = next;
     this.geometry.dispose();
     this.geometry = next;
+  }
+
+  setPalette(palette: TimeOfDayPalette): void {
+    const u = this.material.uniforms;
+    (u.uZenith.value as THREE.Color).set(palette.skyZenith);
+    (u.uMidA.value as THREE.Color).set(palette.skyMidA);
+    (u.uMidB.value as THREE.Color).set(palette.skyMidB);
+    (u.uHorizon.value as THREE.Color).set(palette.skyHorizon);
+    (u.uSunGlow.value as THREE.Color).set(palette.sunGlow);
+    (u.uSunDiscColor.value as THREE.Color).set(palette.sunDisc);
+    (u.uFog.value as THREE.Color).set(palette.fog);
+    (u.uSunDir.value as THREE.Vector3).set(...palette.sunDir);
+    u.uMoon.value = palette.moon;
+    u.uStars.value = Math.max(0, (palette.nightFactor - 0.35) / 0.65);
   }
 
   /** Keep the dome centered on the camera so the horizon stays fixed. */

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SaveDataV1 } from '../../shared/saveTypes';
-import type { GameBridge, GraphicsProfileSetting } from '../../shared/types';
+import type { GameBridge, GraphicsProfileSetting, TimeOfDaySetting } from '../../shared/types';
 import { ArrowLeftIcon } from '../components/icons';
 import { Button, Panel, SectionLabel, Slider, Toggle } from '../components/ui';
 
@@ -17,6 +17,12 @@ const PROFILES: { id: GraphicsProfileSetting; label: string }[] = [
   { id: 'medium', label: 'Medium' },
   { id: 'high', label: 'High' },
   { id: 'auto', label: 'Auto' },
+];
+
+const TIMES: { id: TimeOfDaySetting; label: string }[] = [
+  { id: 'day', label: 'Day' },
+  { id: 'night', label: 'Night' },
+  { id: 'dynamic', label: 'Dynamic' },
 ];
 
 export default function SettingsScreen({
@@ -84,6 +90,33 @@ export default function SettingsScreen({
               );
             })}
           </div>
+        </section>
+
+        <section>
+          <SectionLabel>Time of day</SectionLabel>
+          <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="Time of day">
+            {TIMES.map((time) => {
+              const selected = save.settings.timeOfDay === time.id;
+              return (
+                <Button
+                  key={time.id}
+                  size="sm"
+                  variant={selected ? 'primary' : 'secondary'}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    bridge.uiClick();
+                    bridge.setTimeOfDay(time.id);
+                    flashSaved();
+                  }}
+                >
+                  {time.label}
+                </Button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-[11px] leading-4 text-ui-muted">
+            Dynamic cycles from day to sunset, night and dawn.
+          </p>
         </section>
 
         <section className="flex flex-col gap-3">

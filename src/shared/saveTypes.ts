@@ -1,7 +1,8 @@
-import type { GraphicsProfileSetting } from './types';
+import type { GraphicsProfileSetting, TimeOfDaySetting } from './types';
 
 export interface SaveSettings {
   graphicsProfile: GraphicsProfileSetting;
+  timeOfDay: TimeOfDaySetting;
   volumes: {
     master: number;
     music: number;
@@ -53,6 +54,7 @@ export function createDefaultSave(): SaveDataV1 {
     version: SAVE_VERSION,
     settings: {
       graphicsProfile: 'auto',
+      timeOfDay: 'dynamic',
       volumes: { master: 0.8, music: 0.55, sfx: 0.8 },
       autoAccelerate: true,
       reducedFlash: false,

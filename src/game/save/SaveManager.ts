@@ -51,6 +51,9 @@ export function validateSave(raw: unknown): SaveDataV1 | null {
   if (profile !== 'auto' && profile !== 'low' && profile !== 'medium' && profile !== 'high') {
     return null;
   }
+  // Saves written before the time-of-day setting existed use the dynamic default.
+  const timeOfDay = settings.timeOfDay ?? 'dynamic';
+  if (timeOfDay !== 'day' && timeOfDay !== 'night' && timeOfDay !== 'dynamic') return null;
   if (
     !isFiniteInRange(volumes.master, 0, 1) ||
     !isFiniteInRange(volumes.music, 0, 1) ||
@@ -81,6 +84,7 @@ export function validateSave(raw: unknown): SaveDataV1 | null {
     version: 1,
     settings: {
       graphicsProfile: profile,
+      timeOfDay,
       volumes: { master: volumes.master, music: volumes.music, sfx: volumes.sfx },
       autoAccelerate: settings.autoAccelerate,
       reducedFlash: settings.reducedFlash,

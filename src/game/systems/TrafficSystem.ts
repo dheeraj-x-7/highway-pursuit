@@ -143,6 +143,11 @@ export class TrafficSystem {
     this.maxActive = Math.max(0, Math.floor(maxActive));
   }
 
+  /** Night factor in 0..1; brightens paint reflections at night. */
+  setNight(factor: number): void {
+    for (const slot of this.slots) slot.handle.setNight(factor);
+  }
+
   reset(): void {
     for (const slot of this.slots) {
       this.deactivate(slot);
@@ -320,7 +325,7 @@ export class TrafficSystem {
       slot.prevS = s;
       slot.speed = speed;
       slot.x = BALANCE.road.laneCenters[lane];
-      slot.handle.setColor(this.rng.int(0, 7));
+      slot.handle.setColor(this.rng.int(0, 11));
       slot.handle.visual.root.visible = true;
       slot.handle.visual.root.position.set(slot.x, 0, -(s - playerS));
       this.active++;

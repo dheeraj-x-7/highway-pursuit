@@ -11,6 +11,7 @@ export type GamePhase =
 
 export type GraphicsProfile = 'low' | 'medium' | 'high';
 export type GraphicsProfileSetting = 'auto' | GraphicsProfile;
+export type TimeOfDaySetting = 'day' | 'night' | 'dynamic';
 
 export interface Volumes {
   master: number;
@@ -18,7 +19,7 @@ export interface Volumes {
   sfx: number;
 }
 
-export type PopupKind = 'nearmiss' | 'takedown' | 'info' | 'nitro';
+export type PopupKind = 'nearmiss' | 'takedown' | 'info' | 'nitro' | 'damage';
 
 export interface HudPopup {
   id: number;
@@ -38,6 +39,12 @@ export interface HudSnapshot {
   damage: number;
   pursuitStage: number;
   activePolice: number;
+  /** Track gap in meters to the nearest active police car, or null when none is active. */
+  nearestPoliceM: number | null;
+  /** 'none' | 'light' | 'moderate' | 'severe' | 'critical' */
+  damageStage: string;
+  /** True while the player is scraping a barrier. */
+  scraping: boolean;
   bestScore: number;
   popups: HudPopup[];
   /** Countdown caption while waiting to drive ("3", "2", "1", "GO"), otherwise null. */
@@ -116,6 +123,7 @@ export interface GameBridge {
   restartRun(): void;
   returnToMenu(): void;
   setGraphicsProfile(setting: GraphicsProfileSetting): void;
+  setTimeOfDay(setting: TimeOfDaySetting): void;
   setVolumes(volumes: Partial<Volumes>): void;
   setReducedFlash(enabled: boolean): void;
   resetSaveData(): void;

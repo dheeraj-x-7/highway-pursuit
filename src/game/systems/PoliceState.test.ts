@@ -4,6 +4,7 @@ import {
   clampPoliceAggression,
   isLostContact,
   nextPoliceState,
+  policeChaseSpeed,
   policeSpeedTarget,
   type PoliceTransitionInput,
 } from './PoliceState';
@@ -27,11 +28,17 @@ describe('police state transitions', () => {
     expect(nextPoliceState(input({ state: 'spawning', gap: 90, invulnerableTimer: 0.5 }))).toBe(
       'spawning',
     );
-    expect(nextPoliceState(input({ state: 'spawning', gap: 115, invulnerableTimer: 0 }))).toBe(
+    expect(
+      nextPoliceState(input({ state: 'spawning', gap: P.spawnJoinGap + 1, invulnerableTimer: 0 })),
+    ).toBe('spawning');
+    expect(
+      nextPoliceState(input({ state: 'spawning', gap: P.spawnJoinGap, invulnerableTimer: 0 })),
+    ).toBe('pursuing');
+    expect(nextPoliceState(input({ state: 'spawning', gap: 90, invulnerableTimer: 0 }))).toBe(
       'spawning',
     );
     expect(nextPoliceState(input({ state: 'spawning', gap: 100, invulnerableTimer: 0 }))).toBe(
-      'pursuing',
+      'spawning',
     );
   });
 
@@ -91,6 +98,21 @@ describe('police speed targets', () => {
     expect(P.topSpeed * 3.6).toBeLessThanOrEqual(255.01);
     expect(P.topSpeed).toBeGreaterThan(BALANCE.player.topSpeed);
     expect(P.topSpeed).toBeLessThan(BALANCE.player.nitroTopSpeed);
+  });
+
+  it('chases faster than the base target while closing, capped below player nitro speed', () => {
+    const base = policeSpeedTarget('pursuing', 55, 60);
+    const chase = policeChaseSpeed('pursuing', 55, 60, 1, false);
+    expect(chase).toBeGreaterThan(base);
+    expect(chase).toBeLessThanOrEqual(BALANCE.player.nitroTopSpeed - 0.5 + 1e-9);
+    // Close to the player the plain target applies again.
+    expect(policeChaseSpeed('pursuing', 10, 60)).toBe(policeSpeedTarget('pursuing', 10, 60));
+    // With nitro active the bonus stops at police top speed so nitro opens a gap.
+    const nitroChase = policeChaseSpeed('pursuing', 55, 80, 1, true);
+    expect(nitroChase).toBeLessThanOrEqual(P.topSpeed + 1e-9);
+    // Recovering and disabled units never get the catch-up bonus.
+    expect(policeChaseSpeed('recovering', 55, 20)).toBe(policeSpeedTarget('recovering', 55, 20));
+    expect(policeChaseSpeed('disabled', 55, 20)).toBe(0);
   });
 
   it('clamps aggression to the 0.8-1.2 band', () => {

@@ -130,6 +130,7 @@ export class CollisionSystem {
         x: tv.x,
         z,
         damaged,
+        damage,
       });
       this.bus.emit('collisionSparks', {
         x: (tv.x + body.x) / 2,
@@ -188,7 +189,7 @@ export class CollisionSystem {
         if (lateral) pushX = hit.nx * (hit.depth * 0.5 + 0.05);
         else body.s += hit.ns * (hit.depth + 0.02);
         const damaged = player.applyHit(damage, pushX, 1 - loss);
-        this.bus.emit('playerHit', { kind: 'nitroRam', strength: 0.9, x: pv.x, z, damaged });
+        this.bus.emit('playerHit', { kind: 'nitroRam', strength: 0.9, x: pv.x, z, damaged, damage });
         this.bus.emit('collisionSparks', {
           x: (pv.x + body.x) / 2,
           z,
@@ -210,7 +211,7 @@ export class CollisionSystem {
 
         const damage = this.rng.range(d.policeContactMin, d.policeContactMax);
         const damaged = player.applyHit(damage, pushX, 0.9);
-        this.bus.emit('playerHit', { kind: 'police', strength: 0.65, x: pv.x, z, damaged });
+        this.bus.emit('playerHit', { kind: 'police', strength: 0.65, x: pv.x, z, damaged, damage });
         this.bus.emit('collisionSparks', {
           x: (pv.x + body.x) / 2,
           z,

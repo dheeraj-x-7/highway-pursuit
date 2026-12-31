@@ -16,12 +16,21 @@ import {
 } from './vehicleGeometry';
 import { createPoliceLiveryTexture } from './vehicleTextures';
 
+/** Minimal visual surface that PoliceSystem drives for pooled units. */
+export interface PoliceVisualTarget {
+  readonly root: THREE.Group;
+  reset(): void;
+  setBlobVisible(visible: boolean): void;
+}
+
 export interface PoliceVisualHandle {
-  visual: PoliceVisual;
+  visual: PoliceVisualTarget;
   redLight: THREE.Mesh;
   blueLight: THREE.Mesh;
   setNight: (factor: number) => void;
   setBrake: (active: boolean) => void;
+  /** Optional per-frame wheel animation; movement itself stays in PoliceSystem. */
+  advance?: (dt: number, speed: number) => void;
   dispose: () => void;
 }
 

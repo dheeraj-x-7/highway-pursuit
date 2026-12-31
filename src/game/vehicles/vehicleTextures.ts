@@ -250,18 +250,20 @@ export function createPoliceLiveryTexture(): THREE.CanvasTexture | null {
   ctx.clearRect(0, 0, 512, 160);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  // Dark navy lettering reads clearly on the white door panel, with a thin white keyline
+  // so the wordmark also stays legible where it crosses a dark gap.
   ctx.font = 'bold 96px Arial, Helvetica, sans-serif';
-  ctx.lineWidth = 10;
-  ctx.strokeStyle = 'rgba(12, 20, 38, 0.9)';
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = 'rgba(244, 247, 252, 0.92)';
   ctx.strokeText('POLICE', 256, 62);
-  ctx.fillStyle = '#f4f7fc';
+  ctx.fillStyle = '#111d35';
   ctx.fillText('POLICE', 256, 62);
   ctx.fillStyle = '#2f80ed';
-  ctx.fillRect(96, 118, 140, 10);
+  ctx.fillRect(96, 115, 140, 11);
   ctx.fillStyle = '#e63946';
-  ctx.fillRect(276, 118, 140, 10);
+  ctx.fillRect(276, 115, 140, 11);
   ctx.font = 'bold 26px Arial, Helvetica, sans-serif';
-  ctx.fillStyle = 'rgba(20, 27, 38, 0.85)';
+  ctx.fillStyle = '#1b2942';
   ctx.fillText('HIGHWAY PATROL  ·  UNIT 07', 256, 142);
   return finishTexture(canvas);
 }

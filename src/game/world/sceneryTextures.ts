@@ -288,7 +288,15 @@ type FacadeStyle =
   | 'whitePanel'
   | 'steel'
   | 'roof'
-  | 'plain';
+  | 'plain'
+  | 'darkGlass'
+  | 'industrial'
+  | 'storefront'
+  | 'awning'
+  | 'gravelRoof'
+  | 'metalPanel'
+  | 'ribbedConcrete'
+  | 'darkBrick';
 
 const FACADE_STYLES: readonly FacadeStyle[] = [
   'glassBlue',
@@ -299,6 +307,14 @@ const FACADE_STYLES: readonly FacadeStyle[] = [
   'steel',
   'roof',
   'plain',
+  'darkGlass',
+  'industrial',
+  'storefront',
+  'awning',
+  'gravelRoof',
+  'metalPanel',
+  'ribbedConcrete',
+  'darkBrick',
 ];
 
 interface Rect {
@@ -320,7 +336,17 @@ function bayWindowRect(bayX: number, bayY: number, style: FacadeStyle): Rect {
     case 'whitePanel':
       return { x: bayX + 8, y: bayY + 34, w: 112, h: 66 };
     case 'steel':
+    case 'darkGlass':
       return { x: bayX + 12, y: bayY + 12, w: 104, h: 100 };
+    case 'industrial':
+    case 'ribbedConcrete':
+      return { x: bayX + 8, y: bayY + 42, w: 112, h: 54 };
+    case 'storefront':
+      return { x: bayX + 10, y: bayY + 32, w: 108, h: 84 };
+    case 'awning':
+      return { x: bayX + 10, y: bayY + 38, w: 108, h: 76 };
+    case 'darkBrick':
+      return { x: bayX + 18, y: bayY + 22, w: 40, h: 80 };
     default:
       return { x: bayX, y: bayY, w: 0, h: 0 };
   }
@@ -344,11 +370,19 @@ function drawFacadeBay(
     steel: '#444a53',
     roof: '#716f69',
     plain: '#9c9b97',
+    darkGlass: '#39434f',
+    industrial: '#8f8b83',
+    storefront: '#585d65',
+    awning: '#b3ab9e',
+    gravelRoof: '#6b6963',
+    metalPanel: '#5c626a',
+    ribbedConcrete: '#99958d',
+    darkBrick: '#6d4b3c',
   };
   ctx.fillStyle = wallColours[style];
   ctx.fillRect(bayX, bayY, 128, 128);
 
-  if (style === 'roof' || style === 'plain') {
+  if (style === 'roof' || style === 'plain' || style === 'gravelRoof') {
     for (let i = 0; i < 34; i++) {
       const v = rand() > 0.5 ? 255 : 0;
       ctx.fillStyle = `rgba(${v},${v},${v},${0.04 + rand() * 0.06})`;
@@ -363,7 +397,23 @@ function drawFacadeBay(
   }
 
   // Material-specific wall detail.
-  if (style === 'brick') {
+  if (style === 'storefront' || style === 'awning') {
+    // Shop sign band above the large ground-floor window.
+    const bandColour = style === 'awning' ? '#2f5d50' : '#263e5c';
+    ctx.fillStyle = bandColour;
+    ctx.fillRect(bayX, bayY, 128, 22);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(bayX + 14, bayY + 8, 70, 5);
+    ctx.fillRect(bayX + 92, bayY + 8, 22, 5);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(bayX, bayY + 22, 128, 4);
+    ctx.fillStyle = 'rgba(18,20,24,0.35)';
+    ctx.fillRect(bayX, bayY + 118, 128, 10);
+  } else if (style === 'brick' || style === 'darkBrick') {
+    if (style === 'darkBrick') {
+      ctx.fillStyle = 'rgba(30,18,14,0.35)';
+      ctx.fillRect(bayX, bayY, 128, 128);
+    }
     ctx.strokeStyle = 'rgba(70,42,30,0.35)';
     ctx.lineWidth = 1;
     for (let y = bayY + 6; y < bayY + 128; y += 8) {
@@ -396,6 +446,13 @@ function drawFacadeBay(
     ctx.fillStyle = 'rgba(20,22,26,0.35)';
     for (let x = bayX; x < bayX + 128; x += 32) ctx.fillRect(x, bayY, 3, 128);
     ctx.fillRect(bayX, bayY + 118, 128, 4);
+  } else if (style === 'industrial' || style === 'ribbedConcrete' || style === 'metalPanel') {
+    ctx.fillStyle = 'rgba(30,32,36,0.28)';
+    for (let x = bayX; x < bayX + 128; x += 16) ctx.fillRect(x, bayY, 2, 128);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    for (let x = bayX + 8; x < bayX + 128; x += 16) ctx.fillRect(x, bayY, 1, 128);
+    ctx.fillStyle = 'rgba(24,26,30,0.3)';
+    ctx.fillRect(bayX, bayY + 118, 128, 5);
   } else {
     // Curtain wall slab edge at the bottom of each floor.
     ctx.fillStyle = style === 'glassBlue' ? '#7d8794' : '#5a6a70';
@@ -404,9 +461,9 @@ function drawFacadeBay(
     ctx.fillRect(bayX, bayY + 116, 128, 2);
   }
 
-  // Windows (brick style has two narrow windows per bay).
+  // Windows (brick styles have two narrow windows per bay).
   const windows: Rect[] =
-    style === 'brick'
+    style === 'brick' || style === 'darkBrick'
       ? [
           bayWindowRect(bayX, bayY, style),
           bayWindowRect(bayX + 70, bayY, style),
@@ -430,6 +487,14 @@ function drawFacadeBay(
       glass.addColorStop(0, '#35505c');
       glass.addColorStop(0.5, '#57757f');
       glass.addColorStop(1, '#243841');
+    } else if (style === 'darkGlass') {
+      glass.addColorStop(0, '#1d2b3a');
+      glass.addColorStop(0.5, '#2f4a60');
+      glass.addColorStop(1, '#111b27');
+    } else if (style === 'storefront' || style === 'awning') {
+      glass.addColorStop(0, '#2c3f4c');
+      glass.addColorStop(0.45, '#5b7782');
+      glass.addColorStop(1, '#1c2a32');
     } else {
       glass.addColorStop(0, '#33465a');
       glass.addColorStop(0.5, '#4a6076');
@@ -471,31 +536,40 @@ function drawFacadeBay(
         emissive.fillRect(rect.x + 4, rect.y + rect.h * 0.62, rect.w - 8, 3);
       }
     }
+    // Striped fabric awning above the shop window.
+    if (style === 'awning' && index === 0) {
+      for (let stripe = 0; stripe < 8; stripe++) {
+        ctx.fillStyle = stripe % 2 === 0 ? '#c34a3a' : '#efe6d6';
+        ctx.fillRect(rect.x - 4 + stripe * ((rect.w + 8) / 8), rect.y - 12, (rect.w + 8) / 8, 14);
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(rect.x - 4, rect.y + 1, rect.w + 8, 3);
+    }
   });
 }
 
-/** Facade atlas (2x4 tiles of 2x2 window bays) plus an emissive night-window map. */
+/** Facade atlas (4x4 tiles of 2x2 window bays) plus an emissive night-window map. */
 export function createFacadeTextures(): {
   map: THREE.CanvasTexture;
   emissive: THREE.CanvasTexture;
 } | null {
-  const made = makeCanvas(512, 1024);
+  const made = makeCanvas(1024, 1024);
   if (!made) return null;
   const { canvas, ctx } = made;
   const emissiveCanvas = document.createElement('canvas');
-  emissiveCanvas.width = 512;
+  emissiveCanvas.width = 1024;
   emissiveCanvas.height = 1024;
   const emissive = emissiveCanvas.getContext('2d');
   if (!emissive) return null;
   emissive.fillStyle = '#000000';
-  emissive.fillRect(0, 0, 512, 1024);
+  emissive.fillRect(0, 0, 1024, 1024);
   ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, 512, 1024);
+  ctx.fillRect(0, 0, 1024, 1024);
   const rand = seeded(707);
   for (let tile = 0; tile < FACADE_STYLES.length; tile++) {
     const style = FACADE_STYLES[tile];
-    const col = tile % 2;
-    const row = Math.floor(tile / 2);
+    const col = tile % 4;
+    const row = Math.floor(tile / 4);
     const tileX = col * 256;
     const tileY = row * 256;
     for (let by = 0; by < 2; by++) {
@@ -510,7 +584,7 @@ export function createFacadeTextures(): {
   // Darken tile edges to hide seams at bay joints.
   ctx.strokeStyle = 'rgba(18,20,24,0.28)';
   ctx.lineWidth = 2;
-  for (let col = 0; col < 2; col++) {
+  for (let col = 0; col < 4; col++) {
     for (let row = 0; row < 4; row++) {
       ctx.strokeRect(col * 256 + 1, row * 256 + 1, 254, 254);
     }
@@ -697,5 +771,194 @@ export function createBillboardTexture(): THREE.CanvasTexture | null {
   ctx.fillText('NON-STOP DRIVE', 286, 368);
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
   ctx.fillRect(168, 400, 300, 3);
+  return toTexture(canvas, { anisotropy: 4 });
+}
+
+interface FoliagePalette {
+  dark: string[];
+  mid: string[];
+  light: string[];
+}
+
+function pick(rand: () => number, list: string[]): string {
+  return list[Math.floor(rand() * list.length) % list.length];
+}
+
+/** Many small leaf ellipses inside a lobe; darker at the bottom, lighter at the top-left. */
+function drawLeafLobe(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  count: number,
+  rand: () => number,
+  palette: FoliagePalette,
+  leafMin: number,
+  leafMax: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    const angle = rand() * Math.PI * 2;
+    const radius = Math.sqrt(rand());
+    const x = cx + Math.cos(angle) * rx * radius;
+    const y = cy + Math.sin(angle) * ry * radius;
+    // Light comes from the upper left, so leaves there are lighter.
+    const shade = (1 - (y - (cy - ry)) / (ry * 2)) * 0.55 + (1 - (x - (cx - rx)) / (rx * 2)) * 0.3 + (rand() - 0.5) * 0.35;
+    const colour = shade > 0.78 ? pick(rand, palette.light) : shade > 0.45 ? pick(rand, palette.mid) : pick(rand, palette.dark);
+    const lw = leafMin + rand() * (leafMax - leafMin);
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.ellipse(x, y, lw, lw * (0.45 + rand() * 0.35), rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** One drooping conifer bough with needles on both sides of a twig. */
+function drawBough(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  length: number,
+  droop: number,
+  side: 1 | -1,
+  rand: () => number,
+  palette: FoliagePalette,
+): void {
+  const ex = x + side * length;
+  const ey = y + droop;
+  // Twig.
+  ctx.strokeStyle = 'rgba(52,42,30,0.85)';
+  ctx.lineWidth = Math.max(1.4, length * 0.028);
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + side * length * 0.5, y - 2, ex, ey);
+  ctx.stroke();
+  const needles = Math.round(length * 0.42);
+  for (let i = 0; i < needles; i++) {
+    const t = (i + rand() * 0.7) / needles;
+    const bx = x + side * length * t;
+    const by = y + droop * t * t;
+    const shade = rand();
+    ctx.strokeStyle = shade > 0.72 ? pick(rand, palette.light) : shade > 0.35 ? pick(rand, palette.mid) : pick(rand, palette.dark);
+    ctx.lineWidth = 1.5 + rand() * 1.3;
+    const needleLen = (9 + rand() * 12) * (1 - t * 0.35);
+    for (const s of [-1, 1] as const) {
+      const a = Math.PI * 0.5 + side * 0.35 + s * (0.75 + rand() * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + Math.cos(a) * needleLen * 0.75, by + Math.sin(a) * needleLen * 0.65);
+      ctx.stroke();
+    }
+  }
+}
+
+/**
+ * Foliage atlas (2x2 cells, 256 px each) with transparent background for alpha-tested
+ * cross-plane trees and bushes:
+ *   cell (0,0) conifer crown, cell (1,0) broadleaf canopy, cell (0,1) roadside bush.
+ * Needles and leaves are drawn as many small strokes so the silhouettes stay ragged
+ * instead of reading as cones or balls.
+ */
+export function createFoliageAtlas(): THREE.CanvasTexture | null {
+  const made = makeCanvas(512);
+  if (!made) return null;
+  const { canvas, ctx } = made;
+  ctx.clearRect(0, 0, 512, 512);
+  const rand = seeded(20261);
+
+  const pinePalette: FoliagePalette = {
+    dark: ['#1c2d1c', '#22331f', '#1a2a1d', '#263823'],
+    mid: ['#2c4429', '#34502e', '#3a5632', '#2f472b'],
+    light: ['#47633a', '#53703f', '#4c6a3c', '#5a7643'],
+  };
+  const leafPalette: FoliagePalette = {
+    dark: ['#1e2f1c', '#243621', '#2a3b22', '#1b2c1e'],
+    mid: ['#34492a', '#3d5530', '#476036', '#3a512e'],
+    light: ['#587440', '#668446', '#6f8c4a', '#5d7a42'],
+  };
+  const bushPalette: FoliagePalette = {
+    dark: ['#28361f', '#2f3d22', '#334325', '#253420'],
+    mid: ['#44522c', '#4d5c33', '#576638', '#485830'],
+    light: ['#6d7a44', '#7d874d', '#8a8a52', '#727e47'],
+  };
+
+  // Cell (0,0): conifer crown, widest near the bottom, tapering to a leader tip.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, 256, 256);
+  ctx.clip();
+  const levels = 22;
+  for (let i = 0; i < levels; i++) {
+    const t = i / (levels - 1);
+    const y = 250 - t * 232;
+    const span = (1 - t) ** 0.85 * 104 * (0.72 + rand() * 0.42) + 10;
+    if (rand() < 0.12) continue; // gap so the crown is not a solid triangle
+    drawBough(ctx, 128, y, span, 8 + rand() * 18, 1, rand, pinePalette);
+    drawBough(ctx, 128, y, span * (0.82 + rand() * 0.24), 8 + rand() * 20, -1, rand, pinePalette);
+    if (rand() < 0.4) drawBough(ctx, 128, y + 3, span * 0.55, 12 + rand() * 14, rand() < 0.5 ? 1 : -1, rand, pinePalette);
+  }
+  ctx.strokeStyle = '#3c2e20';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(128, 256);
+  ctx.lineTo(128, 20);
+  ctx.stroke();
+  for (let i = 0; i < 90; i++) {
+    const y = 18 + rand() * 40;
+    ctx.strokeStyle = pick(rand, pinePalette.mid);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(128, y);
+    ctx.lineTo(128 + (rand() - 0.5) * 20, y - 8 - rand() * 8);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Cell (1,0): broadleaf canopy made from overlapping leaf lobes and visible limbs.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(256, 0, 256, 256);
+  ctx.clip();
+  ctx.strokeStyle = '#3a2c20';
+  ctx.lineCap = 'round';
+  for (const [tx, ty, width] of [[70, 120, 7], [186, 118, 7], [120, 86, 5], [154, 84, 5]] as const) {
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(384, 252);
+    ctx.quadraticCurveTo(368, 190, 256 + tx, ty);
+    ctx.stroke();
+  }
+  const lobes: Array<[number, number, number, number]> = [
+    [384, 122, 96, 84],
+    [306, 138, 68, 62],
+    [462, 132, 66, 60],
+    [340, 72, 68, 52],
+    [430, 72, 64, 50],
+    [388, 162, 64, 46],
+  ];
+  for (const [cx, cy, rx, ry] of lobes) drawLeafLobe(ctx, cx, cy, rx * 0.92, ry * 0.92, 240, rand, leafPalette, 4, 8.5);
+  ctx.restore();
+
+  // Cell (0,1): low roadside bush with a ragged top and dry grass at the base.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 256, 256, 256);
+  ctx.clip();
+  for (const [cx, cy, rx, ry] of [[128, 426, 96, 54], [78, 448, 62, 42], [184, 448, 58, 40], [104, 396, 56, 40], [160, 400, 52, 38]] as const) {
+    drawLeafLobe(ctx, cx, cy, rx * 0.94, ry * 0.94, 200, rand, bushPalette, 3.5, 7.5);
+  }
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 70; i++) {
+    const x = 22 + rand() * 212;
+    const h = 18 + rand() * 34;
+    ctx.strokeStyle = rand() > 0.5 ? 'rgba(150,140,86,0.9)' : 'rgba(108,116,64,0.9)';
+    ctx.lineWidth = 1.6 + rand() * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, 502);
+    ctx.quadraticCurveTo(x + (rand() - 0.5) * 14, 502 - h * 0.6, x + (rand() - 0.5) * 26, 502 - h);
+    ctx.stroke();
+  }
+  ctx.restore();
+
   return toTexture(canvas, { anisotropy: 4 });
 }

@@ -58,8 +58,8 @@ embedded textures or Khronos logos. Loaded by the new asset loader (`AssetLoader
 `GltfModel`, `PlayerConceptVisual`); if loading fails the engine keeps the procedural car.
 Licence, attribution and rejected candidates: [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md).
 - Police interceptor: smooth lofted body normals, white roof/door panels, push bar,
-spotlights, generic canvas "POLICE" door livery, separate red/blue light bar (still
-procedural - no suitable licensed model was found).
+spotlights, generic canvas "POLICE" door livery, separate red/blue light bar. (Phase 1.1
+replaced this procedural model with a licensed GLB - see below.)
 - Environment: new canvas asphalt (albedo, roughness, normal), ground, facade + night-window
 atlas, sign and billboard atlases; Jersey-profile concrete median; curved-arm street lamps;
 textured overhead/overpass signs and fictional billboards; 7-building skyline variants with
@@ -72,6 +72,43 @@ no console errors or warnings; GLB-blocked fallback test passed.
 
 See [docs/PHASE1_VISUAL_FOUNDATION.md](docs/PHASE1_VISUAL_FOUNDATION.md) for details,
 measurements, screenshots and limits.
+
+## Phase 1.1 — Visual correction and quality improvement
+
+Phase 1.1 is a visual-quality correction milestone. Gameplay rules, driving physics,
+police AI, UI flows and Phase 2 systems are untouched.
+
+- **Police interceptor:** the procedural car is replaced by a licensed detailed GLB based on
+  the **Crown Victoria 2008 P71** model by **My Garage** (CC BY-SA 4.0), optimised by
+  `scripts/optimize-police-model.mjs` to 1.27 MB and 51,829 triangles in 11 body and wheel
+  meshes, with separate rotating wheels, real sedan proportions, detailed front/rear/wheels/
+  glass and no textures. Shown by `PoliceInterceptorVisual` with engine PBR materials, black body, white
+  roof and clean white door panels, a readable generic "POLICE" decal, and a roof light bar
+  with red/blue lenses and flashing meshes. Movement stays in `PoliceSystem`; if loading
+  fails the procedural interceptor is kept. Licence and attribution:
+  [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md).
+- **Environment:** trees and bushes now use alpha-tested cross-plane foliage cards drawn on
+  a procedural atlas (ragged needles, leaf clusters, grass) with 3D trunks and limbs; the
+  low-poly far cone trees are gone. Mountains use sharper multi-octave ridged terrain with
+  darker forest/rock colour bands and sparse snow caps, placed closer with longer day fog so
+  they no longer wash out to pale grey. The facade atlas grew to 1024² with 16 tiles
+  (storefronts, awnings, industrial, dark glass) and ground-floor shop bands, roof plants and
+  per-building tint variation. Fog distances on Low/Medium/High were extended.
+- **Player car:** the licensed Pursuit GT is kept unchanged; its ground contact, scale and
+  chase framing were reviewed together with the police car.
+- **Measured (production build, headless Chrome 1366 × 768, target AMD Radeon integrated GPU
+  through ANGLE D3D11):** Medium 60.1 FPS by day and 57.5–60.0 FPS at night while driving at
+  about 235 km/h, Low 57.7 FPS, High 60.0 FPS, menu 57.2 FPS. One 0.2 s frame hitch appeared
+  in two of the Medium samples (night and Low); a repeated night run had 0 slow frames. Dev
+  instrumentation at Medium showed 124–136 draw calls and 381k–406k triangles while driving.
+  Both GLBs loaded with HTTP 200 (player 2,478,412 bytes; police 1,273,468 bytes), no console
+  errors or warnings; `player.visual` and `policeVisual` both `gltf`. With
+  `police_interceptor.glb` blocked, the game still loaded and ran with the procedural
+  interceptor (`policeVisual: 'procedural'`, 17 meshes). Software WebGL (SwiftShader) is far
+  slower (about 3 FPS) and is not representative of the real GPU.
+- **Screenshots:** `docs/screenshots/phase1-1/` (police front/rear/side day and night,
+  vehicles together, gameplay day/night, environment, trees, mountains, buildings, menus).
+  Phase 1 frames for comparison are in `docs/screenshots/phase1/`.
 
 ## Setup
 

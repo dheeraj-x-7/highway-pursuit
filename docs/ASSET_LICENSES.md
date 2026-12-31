@@ -1,6 +1,6 @@
 # Highway Pursuit — Asset Licences and Sources
 
-Last updated: 2026-12-30 (Phase 1 — Visual Foundation)
+Last updated: 2026-12-31 (Phase 1.1 — Visual Correction)
 
 This file records the source, author, licence, allowed use, modifications and restrictions
 for every third-party asset shipped in the game. If an asset is not listed as third-party
@@ -61,6 +61,61 @@ node scripts/optimize-player-model.mjs CarConcept.glb public/assets/models/playe
 
 The source GLB is not stored in this repository.
 
+### 1.2 Police interceptor — `public/assets/models/police_interceptor.glb`
+
+| Field | Value |
+| --- | --- |
+| In-game name | Police Interceptor (unnamed fictional highway patrol unit) |
+| File in repo | `public/assets/models/police_interceptor.glb` (renamed from the source file) |
+| Size | 1,273,468 bytes (about 1.27 MB) |
+| Geometry after optimisation | 51,829 triangles, 11 meshes, 1 shared source material (remapped in engine) |
+| Source asset name | Crown Victoria 2008 P71 — distant mesh `crownVic-lod.glb` (folder `models/crownVic/`) |
+| Source repository | `sunoj/my-garage-models` — "My Garage vehicle library" |
+| Source page | https://github.com/sunoj/my-garage-models/tree/main/models/crownVic |
+| Direct source file | https://raw.githubusercontent.com/sunoj/my-garage-models/main/models/crownVic/crownVic-lod.glb |
+| Source licence file | https://github.com/sunoj/my-garage-models/blob/main/LICENSE.md (the GLB header also carries the copyright notice) |
+| Author / credit | **My Garage** (https://github.com/sunoj/my-garage-models) |
+| Licence | **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**, SPDX `CC-BY-SA-4.0`, https://creativecommons.org/licenses/by-sa/4.0/legalcode |
+| Commercial use | Allowed by CC BY-SA 4.0, with attribution and share-alike. |
+| Modification | Allowed. Modified versions must be shared under the same (or a compatible) licence, with credit, a licence link and a note that changes were made. Our modified `police_interceptor.glb` is published in this public repository under CC BY-SA 4.0. |
+| Restrictions | ShareAlike applies to the adapted model. The source README adds: "The license covers only the authors' rights in the original model geometry and materials. Vehicle names identify the subjects. Manufacturers have not endorsed these studies. Trademarks, designs and other third-party rights may require separate permission." The game therefore shows no manufacturer name, badge, model name or real police department marks; the model is presented as a generic fictional interceptor with original generic livery. My Garage and the vehicle manufacturer do not endorse this project. |
+| Textures | None. The source has no textures or UVs; colours come from the game's own PBR materials. |
+
+**Attribution text (required by CC BY-SA 4.0):**
+
+> "Police Interceptor" is based on "Crown Victoria 2008 P71" by **My Garage**
+> (https://github.com/sunoj/my-garage-models), licensed under CC BY-SA 4.0
+> (https://creativecommons.org/licenses/by-sa/4.0/). The model was modified for Highway
+> Pursuit: geometry was rotated, split into wheels and body meshes, merged and recoloured,
+> the white roof was baked in, and the light bar, door livery and engine materials were
+> added. The modified model is distributed under CC BY-SA 4.0.
+
+**Changes made by us** (`scripts/optimize-police-model.mjs`, offline build step):
+
+- Decoded the meshopt-compressed source with the Three.js `MeshoptDecoder` (already part of
+  the `three` dependency) and wrote an uncompressed GLB (no decoder needed at runtime).
+- Rotated the model 180° so its front faces −Z (the highway direction) and grounded the
+  wheels at y = 0; kept the source's real-world metres (length 5.38 m, width 2.0 m body).
+- Split the four wheels (tyres, alloys, brake discs, hubs) around the axle centres into
+  separately rotating `WheelFrontL/R` and `WheelRearL/R` meshes; merged all other parts
+  into seven named body meshes (Body, Livery, Metal, Glass, Headlights, Indicators,
+  Taillights) with baked per-part vertex colours.
+- Baked the white roof skin onto the roof triangles (source body is one colour); the white
+  door panels are clean livery panels added by the engine.
+- Removed the clearcoat extension and all source materials; the engine applies its own PBR
+  materials, solid-black body, white livery, clearcoat, glass, glowing lamps and a new
+  red/blue roof light bar plus generic "POLICE" door decals.
+
+**Regenerate the file** (from the repository root, needs network access for the source
+file):
+
+```bash
+curl -L -o crownVic-lod.glb https://raw.githubusercontent.com/sunoj/my-garage-models/main/models/crownVic/crownVic-lod.glb
+node scripts/optimize-police-model.mjs crownVic-lod.glb public/assets/models/police_interceptor.glb
+```
+
+The source GLB is not stored in this repository.
+
 ## 2. Third-party candidates reviewed and not shipped
 
 These were checked during Phase 1 and rejected. They are not in the repository.
@@ -69,28 +124,33 @@ These were checked during Phase 1 and rejected. They are not in the repository.
 | --- | --- | --- | --- |
 | CarConcept (unmodified source) | Khronos glTF-Sample-Assets | CC-BY-4.0 with trademark exclusion | 11.8 MB, 213k triangles, 97 meshes, embedded textures with Khronos logos; used only as the source for our optimised `player_pursuit_gt.glb`. |
 | Ferrari 458-like `ferrari.glb` | three.js examples (`examples/models/gltf/ferrari.glb`) | No clear, verifiable licence found for the model | Licence could not be verified, so it was not shipped. |
-| Low-poly police cars | Poly Pizza | CC0 or CC-BY 3.0 depending on author (for example Kay Lousberg, Quaternius, Grzybek) | 1.3k–5k triangles; lower quality than the existing procedural interceptor. No high-quality, clearly licensed police sedan GLB with a direct download was found. |
+| Low-poly police cars | Poly Pizza | CC0 or CC-BY 3.0 depending on author (for example Kay Lousberg, Quaternius) | 1.3k–6k triangles; too low detail for the Phase 1.1 standard. |
+| `police-max.glb` (Polizeiwagen) | `mvb78/3dcity-assets` (Michael van Bonn, 3dcity.live) | CC BY 4.0 | Self-built station wagon, 22k triangles, no textures. Clearly licensed and usable, but it is a European estate car with simpler shape than the chosen interceptor and less detail in the front, rear and wheels. |
 | Other Sketchfab car models | Sketchfab | Varies per model | Downloads need a Sketchfab account login; most licences could not be confirmed for redistribution. |
 
 ## 3. Police interceptor
 
-The police interceptor remains **original procedural art** (`src/game/vehicles/PoliceFactory.ts`
-and `src/game/vehicles/vehicleTextures.ts`). The Phase 1 upgrade adds smooth body normals,
-a white roof and door panels, a push bar, spotlights, a light bar prepared for animation and
-an original "POLICE" door livery drawn on a canvas (generic wording, no real department,
-badge or brand). No third-party police model was suitable (see Section 2).
+Since Phase 1.1 the police interceptor uses the licensed GLB in Section 1.2
+(`public/assets/models/police_interceptor.glb`), shown by `PoliceInterceptorVisual`
+(`src/game/vehicles/PoliceInterceptorVisual.ts`). The original procedural interceptor in
+`src/game/vehicles/PoliceFactory.ts` is kept as the **fallback**; if the GLB fails to load
+or parse, every pooled unit keeps the procedural visual and the game still starts. The
+procedural model also supplies the fallback livery canvas (`createPoliceLiveryTexture`),
+which the GLB visual reuses for its generic "POLICE" door decal.
 
 ## 4. Original work (no third-party licence needed)
 
 All other art is original and generated in code at runtime or in an offline script made for
 this project:
 
-- Police interceptor, traffic sedan/van/truck: `src/game/vehicles/*Factory.ts`
+- Procedural police interceptor fallback, traffic sedan/van/truck: `src/game/vehicles/*Factory.ts`
+- Police interceptor light bar geometry, door panels and decal placement:
+  `src/game/vehicles/PoliceInterceptorVisual.ts` (model geometry is third-party, see 1.2)
 - Highway road, lane paint, Jersey barrier, guardrails, street lamps, signs, billboards,
-  overpasses, trees, bushes, rocks, buildings: `src/game/world/SceneryFactory.ts`
+  overpasses, foliage cards, bushes, rocks, buildings: `src/game/world/SceneryFactory.ts`
 - Procedural canvas textures (asphalt, roughness, normal, ground, facades, signs,
-  billboards, light pool, damage decals, police livery): `src/game/world/sceneryTextures.ts`
-  and `src/game/vehicles/vehicleTextures.ts`
+  billboards, foliage atlas, light pool, damage decals, police livery):
+  `src/game/world/sceneryTextures.ts` and `src/game/vehicles/vehicleTextures.ts`
 - Mountain ranges: `src/game/world/mountains.ts`
 - Sky dome shader, light-pool and environment map: `src/game/render/`
 - Fonts: Chakra Petch and Inter, SIL Open Font License 1.1 (`public/fonts/OFL-*.txt`)
@@ -102,5 +162,6 @@ No real vehicle brands, manufacturer logos, police department names or badges ar
 
 - This file (`docs/ASSET_LICENSES.md`)
 - `public/assets/CREDITS.md`
-- `README.md` and the Phase 1 notes
-- The source comment in `src/game/assets/AssetManifest.ts`
+- `README.md` and the Phase 1 / Phase 1.1 notes
+- The `copyright` field inside `public/assets/models/police_interceptor.glb` and the source
+  comments in `src/game/assets/AssetManifest.ts` and `scripts/optimize-police-model.mjs`

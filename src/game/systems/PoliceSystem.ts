@@ -7,6 +7,10 @@ import { clamp, lerp, moveTowards } from '../core/math';
 import type { EventBus } from '../core/EventBus';
 import type { Rng } from '../core/Rng';
 import { createPoliceCarVisual, type PoliceVisualHandle } from '../vehicles/PoliceFactory';
+import {
+  PoliceModelResource,
+  createPoliceInterceptorVisual,
+} from '../vehicles/PoliceInterceptorVisual';
 import { VehicleBody } from '../vehicles/VehicleBody';
 import {
   clampPoliceAggression,
@@ -76,7 +80,8 @@ interface PoliceUnit {
   attackKind: 'rear' | 'side';
   sideSign: 1 | -1;
   slotDelay: number;
-  readonly handle: PoliceVisualHandle;
+  /** Replaced once when the GLB finishes loading; physics and the contact view stay put. */
+  handle: PoliceVisualHandle;
   readonly view: PoliceContactView;
 }
 
@@ -97,6 +102,7 @@ export class PoliceSystem {
   private readonly units: PoliceUnit[] = [];
   private readonly rng: Rng;
   private readonly bus: EventBus;
+  private readonly blobShadowKit: BlobShadowKit | undefined;
   private maxActive: number;
   private spawnCooldown = 0;
   private flashTime = 0;
@@ -106,6 +112,8 @@ export class PoliceSystem {
   private playerVx = 0;
   private stage = 1;
   private nightFactor = 0;
+  private blobVisible = false;
+  private policeModel: PoliceModelResource | null = null;
   private debugSpawns = 0;
   private debugSpawnViolations = 0;
   private debugLaneChanges = 0;
@@ -119,6 +127,7 @@ export class PoliceSystem {
     this.group.name = 'police';
     this.rng = rng;
     this.bus = eventBus;
+    this.blobShadowKit = blobShadow;
     this.maxActive = Math.min(config.maxPolice, BALANCE.police.poolSize);
     for (let i = 0; i < BALANCE.police.poolSize; i++) {
       const handle = createPoliceCarVisual(blobShadow);
@@ -178,7 +187,30 @@ export class PoliceSystem {
   }
 
   setBlobVisible(visible: boolean): void {
+    this.blobVisible = visible;
     for (const unit of this.units) unit.handle.visual.setBlobVisible(visible);
+  }
+
+  /**
+   * Swaps every pooled unit to the licensed interceptor GLB. The physics bodies, AI state
+   * and collision views stay untouched; only the visual handle is replaced. On a load
+   * failure the engine never calls this, so the procedural interceptor stays in use.
+   */
+  useGltfModel(model: THREE.Group): void {
+    this.policeModel?.dispose();
+    const resource = new PoliceModelResource(model);
+    this.policeModel = resource;
+    for (const unit of this.units) {
+      const wasVisible = unit.handle.visual.root.visible;
+      unit.handle.dispose();
+      unit.handle.visual.root.removeFromParent();
+      const handle = createPoliceInterceptorVisual(resource, this.blobShadowKit);
+      this.group.add(handle.visual.root);
+      handle.visual.root.visible = wasVisible;
+      handle.setNight(this.nightFactor);
+      handle.visual.setBlobVisible(this.blobVisible);
+      unit.handle = handle;
+    }
   }
 
   /** Night factor in 0..1: drives head, tail and light bar brightness. */
@@ -449,6 +481,7 @@ export class PoliceSystem {
           unit.state === 'recovering' || (unit.view.speed < 1 && unit.state === 'spawning'),
         );
       }
+      unit.handle.advance?.(dt, unit.view.speed);
     }
   }
 
@@ -480,6 +513,8 @@ export class PoliceSystem {
       unit.handle.visual.root.removeFromParent();
     }
     this.units.length = 0;
+    this.policeModel?.dispose();
+    this.policeModel = null;
     this.group.removeFromParent();
     this.group.clear();
   }

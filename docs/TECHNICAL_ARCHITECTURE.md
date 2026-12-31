@@ -950,14 +950,21 @@ export const ASSET_MANIFEST: readonly AssetEntry[] = [
     credit: 'CarConcept by Unity Fan, optimised by the Khronos glTF-Sample-Assets project',
     license: 'CC-BY-4.0',
   },
+  {
+    id: 'police_interceptor',
+    kind: 'model',
+    url: './assets/models/police_interceptor.glb',
+    credit: 'Crown Victoria 2008 P71 by My Garage (sunoj/my-garage-models), modified',
+    license: 'CC-BY-SA-4.0',
+  },
 ];
-export const PROCEDURAL_ASSETS = [ /* police_interceptor, traffic_*, highway_segment_kit, ... */ ];
-export const PROCEDURAL_FALLBACKS = ['player_pursuit_gt'] as const;
+export const PROCEDURAL_ASSETS = [ /* traffic_*, highway_segment_kit, ... */ ];
+export const PROCEDURAL_FALLBACKS = ['player_pursuit_gt', 'police_interceptor'] as const;
 ```
 
-- Source, author, licence, attribution, modifications and rejected candidates for the player
-  GLB are recorded in `docs/ASSET_LICENSES.md`; `public/assets/CREDITS.md` lists all credits.
-- Everything except `player_pursuit_gt` is original procedural geometry or canvas textures
+- Source, author, licence, attribution, modifications and rejected candidates for both GLBs
+  are recorded in `docs/ASSET_LICENSES.md`; `public/assets/CREDITS.md` lists all credits.
+- Everything except the two vehicle GLBs is original procedural geometry or canvas textures
   built in code; fonts are handled by CSS (`public/fonts/`). No audio files exist (Web Audio
   synthesis).
 
@@ -970,28 +977,34 @@ sequenceDiagram
     participant AL as AssetLoader
     participant GM as GltfModel
     participant PV as PlayerConceptVisual
-    GE->>AL: load('player_pursuit_gt')
-    AL->>AL: fetch(url) + ReadableStream progress
+    GE->>AL: load() reads all ASSET_MANIFEST entries
+    AL->>AL: fetch(url) + ReadableStream progress (player, then police)
     AL-->>GE: progress (loaded / total bytes)
-    GE-->>UI: snapshot.loading = { progress, label: 'Loading Pursuit GT...' }
-    AL-->>GE: ArrayBuffer
-    GE->>GM: parseGltfModel(buffer)
+    GE-->>UI: snapshot.loading = { progress, label: 'Loading vehicles...' }
+    AL-->>GE: ArrayBuffers by id
+    GE->>GM: parseGltfModel(player buffer)
     GM-->>GE: THREE.Group (GLTFLoader.parseAsync)
     GE->>PV: new PlayerConceptVisual(model, ...)
-    GE->>GE: swap visual, keep physics body, phase = menu
-    Note over GE,PV: On fetch/parse error: dev warning, keep procedural visual
+    GE->>GM: parseGltfModel(police buffer)
+    GM-->>GE: THREE.Group
+    GE->>GE: police.useGltfModel(model) swaps every pooled police visual (shared geometry)
+    GE->>GE: swap visuals, keep physics bodies, phase = menu
+    Note over GE,PV: On fetch/parse error: dev warning, keep the procedural vehicle
 ```
 
 Files: `AssetLoader.ts` (fetch, stream progress, cache Map, `has(id)`, `failed[]`,
 `dispose()`), `GltfModel.ts` (`parseGltfModel(buffer)` wrapping `GLTFLoader.parseAsync` from
 `three/examples/jsm/loaders/GLTFLoader.js`), `PlayerConceptVisual.ts` (material mapping by
-material name, wheels, lamps, damage decals, blob shadow, `dispose`).
+material name, wheels, lamps, damage decals, blob shadow, `dispose`),
+`PoliceInterceptorVisual.ts` + `PoliceModelResource` (shared geometry per pooled unit,
+material mapping by mesh name, rotating wheels, light bar, door livery, `dispose`).
 
 ### 18.3 Rules
 
-- Only the player GLB is critical for visual quality, and it has a procedural fallback
-  (`PROCEDURAL_FALLBACKS`). If the fetch or parse fails, the engine logs a dev warning, keeps
-  the procedural player visual and continues to the menu (the loading screen never sticks).
+- Both vehicle GLBs have procedural fallbacks (`PROCEDURAL_FALLBACKS`). If a fetch or parse
+  fails, the engine logs a dev warning, keeps that procedural visual and continues to the
+  menu (the loading screen never sticks). `getDebugState()` reports `player.visual` and
+  `world.policeVisual` as `'gltf'` or `'procedural'`.
 - Loading shows real byte progress and waits until `assetsSettled`; the menu appears after a
   short minimum display time. `getDebugState().player.visual` reports `'gltf'` or
   `'procedural'`.

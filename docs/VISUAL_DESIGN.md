@@ -56,7 +56,7 @@ in the project and must not be copied as-is.
 | Asset group | Status | Source |
 | --- | --- | --- |
 | Player car GLB | Shipped (`public/assets/models/player_pursuit_gt.glb`) | Khronos CarConcept (CC-BY-4.0), optimised by `scripts/optimize-player-model.mjs`; see `docs/ASSET_LICENSES.md` |
-| Police car | Original procedural (upgraded in Phase 1) | `src/game/vehicles/PoliceFactory.ts`; no suitable licensed GLB found |
+| Police car | Licensed GLB (Phase 1.1), based on My Garage "Crown Victoria 2008 P71", CC BY-SA 4.0; original procedural fallback | `public/assets/models/police_interceptor.glb`, `src/game/vehicles/PoliceInterceptorVisual.ts`, fallback `PoliceFactory.ts`; see `docs/ASSET_LICENSES.md` |
 | Traffic GLBs (sedan, van, truck) | Original procedural | `src/game/vehicles/TrafficFactory.ts` |
 | Highway segment kit (road, barriers, lights, signs) | Original procedural | `src/game/world/SceneryFactory.ts` |
 | Scenery props (trees, poles, billboards, buildings, mountains) | Original procedural + canvas textures | `SceneryFactory.ts`, `mountains.ts`, `sceneryTextures.ts` |
@@ -232,6 +232,11 @@ Silhouette must be recognizable from the rear (what the player sees most): wide 
 full-width tail light, low roof, visible rear window.
 
 ### 6.2 Police interceptor
+
+Since Phase 1.1 the in-game model is a licensed detailed sedan GLB (My Garage, CC BY-SA
+4.0) shown with an original black-and-white police livery, a roof light bar and a generic
+"POLICE" door decal. The original procedural interceptor remains as the loading fallback.
+
 
 | Property | Direction |
 | --- | --- |

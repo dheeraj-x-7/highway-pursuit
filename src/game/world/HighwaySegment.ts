@@ -12,6 +12,7 @@ export class HighwaySegment {
   private readonly structureMesh: THREE.Mesh;
   private readonly emissiveMesh: THREE.Mesh;
   private readonly propsMesh: THREE.Mesh;
+  private readonly foliageMesh: THREE.Mesh;
   private readonly farMesh: THREE.Mesh;
   private readonly poolMesh: THREE.Mesh;
   private readonly signMesh: THREE.Mesh;
@@ -33,6 +34,9 @@ export class HighwaySegment {
     this.propsMesh = new THREE.Mesh(kit.propVariants[0], kit.structureMaterial);
     this.propsMesh.castShadow = true;
     this.propsMesh.receiveShadow = true;
+    this.foliageMesh = new THREE.Mesh(kit.foliageVariants[0], kit.foliageMaterial);
+    this.foliageMesh.castShadow = true;
+    this.foliageMesh.receiveShadow = false;
     this.farMesh = new THREE.Mesh(kit.farVariants[0], kit.farMaterial);
     this.poolMesh = new THREE.Mesh(kit.lightPoolGeometry, kit.lightPoolMaterial);
     this.poolMesh.renderOrder = 1;
@@ -46,6 +50,7 @@ export class HighwaySegment {
       this.structureMesh,
       this.emissiveMesh,
       this.propsMesh,
+      this.foliageMesh,
       this.farMesh,
       this.poolMesh,
       this.signMesh,
@@ -82,7 +87,10 @@ export class HighwaySegment {
 
   private applyVariant(): void {
     const variants = this.denseScenery ? this.kit.propVariants : this.kit.sparseVariants;
+    const foliage = this.denseScenery ? this.kit.foliageVariants : this.kit.sparseFoliageVariants;
     this.propsMesh.geometry = variants[this.variant];
+    this.foliageMesh.geometry = foliage[this.variant];
+    this.foliageMesh.visible = (foliage[this.variant].getAttribute('position')?.count ?? 0) > 0;
     this.farMesh.geometry = this.kit.farVariants[this.variant];
     this.signMesh.geometry = this.kit.signVariants[this.variant];
     this.billboardMesh.geometry = this.kit.billboardVariants[this.variant];

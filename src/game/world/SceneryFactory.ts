@@ -10,6 +10,7 @@ import {
   createAsphaltRoughnessMap,
   createBillboardTexture,
   createFacadeTextures,
+  createFoliageAtlas,
   createGroundMap,
   createSignTexture,
 } from './sceneryTextures';
@@ -79,20 +80,6 @@ function box(
   color: THREE.ColorRepresentation,
 ): THREE.BufferGeometry {
   const geometry = new THREE.BoxGeometry(width, height, depth);
-  geometry.translate(x, y, z);
-  return colorize(geometry, color);
-}
-
-function cone(
-  radius: number,
-  height: number,
-  x: number,
-  y: number,
-  z: number,
-  color: THREE.ColorRepresentation,
-  segments = 7,
-): THREE.BufferGeometry {
-  const geometry = new THREE.ConeGeometry(radius, height, segments);
   geometry.translate(x, y, z);
   return colorize(geometry, color);
 }
@@ -334,129 +321,174 @@ export function createLightPoolGeometry(): THREE.BufferGeometry {
 // Vegetation and rocks
 // ---------------------------------------------------------------------------
 
-const FOLIAGE = ['#3F5535', '#4A5D3A', '#55683F', '#394C39', '#4E6339'] as const;
-const PINE_TINTS = ['#33482F', '#3C5234', '#455C39'] as const;
-const BUSH_TINTS = ['#4C5C3A', '#56683F', '#445338'] as const;
+const FOLIAGE_TINTS = ['#ffffff', '#e9f2df', '#dbe8d0', '#f4f7e6', '#d2e2cc', '#eef2e0'] as const;
+
+/**
+ * One alpha-tested foliage card mapped to a cell of the 2x2 foliage atlas. Three crossed
+ * cards per tree give volume from every camera angle without a cone or blob silhouette.
+ * A tint vertex colour varies each tree slightly so no two trees look identical.
+ */
+function foliageCard(
+  parts: THREE.BufferGeometry[],
+  cellCol: number,
+  cellRow: number,
+  x: number,
+  y: number,
+  z: number,
+  width: number,
+  height: number,
+  rotationY: number,
+  tint: THREE.ColorRepresentation,
+): void {
+  const geometry = new THREE.PlaneGeometry(width, height);
+  const uv = geometry.getAttribute('uv');
+  const u0 = cellCol * 0.5;
+  const v1 = 1 - cellRow * 0.5;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, u0 + uv.getX(i) * 0.5, v1 - 0.5 + uv.getY(i) * 0.5);
+  }
+  geometry.rotateY(rotationY);
+  geometry.translate(x, y, z);
+  // Keep the UVs (colorize strips them); the tint is a plain vertex-colour multiplier.
+  const positions = geometry.getAttribute('position');
+  const c = new THREE.Color(tint);
+  const colours = new Float32Array(positions.count * 3);
+  for (let i = 0; i < positions.count; i++) {
+    colours[i * 3] = c.r;
+    colours[i * 3 + 1] = c.g;
+    colours[i * 3 + 2] = c.b;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+  parts.push(geometry);
+}
 
 function addPine(
   parts: THREE.BufferGeometry[],
+  foliage: THREE.BufferGeometry[],
   x: number,
   z: number,
   s: number,
   seed: number,
 ): void {
-  const tint = PINE_TINTS[seed % PINE_TINTS.length];
-  parts.push(cylinder(0.17 * s, 2.4 * s, x, 1.2 * s, z, TRUNK, 6, 0.09 * s));
-  const tiers = 5;
-  for (let i = 0; i < tiers; i++) {
-    const t = i / (tiers - 1);
-    const y = (1.95 + i * 1.06) * s;
-    const radius = (1.72 - t * 1.24) * s * (0.9 + hash01(i + seed, 5) * 0.24);
-    const height = (1.85 - t * 0.3) * s;
-    const geo = new THREE.ConeGeometry(radius, height, 8);
-    geo.scale(
-      1 + (hash01(i + seed, 8) - 0.5) * 0.22,
-      1,
-      1 + (hash01(i + seed, 9) - 0.5) * 0.22,
+  const tint = FOLIAGE_TINTS[seed % FOLIAGE_TINTS.length];
+  // Visible 3D trunk and lower dead limbs; the needle crown is on crossed cards.
+  parts.push(cylinder(0.17 * s, 3.4 * s, x, 1.7 * s, z, TRUNK, 7, 0.08 * s));
+  parts.push(limb(x, 2.0 * s, z, x + 0.85 * s, 1.55 * s, z + 0.25 * s, 0.055 * s, TRUNK));
+  parts.push(limb(x, 1.75 * s, z, x - 0.7 * s, 1.35 * s, z - 0.3 * s, 0.05 * s, TRUNK));
+  const width = (4.2 + hash01(seed, 4) * 0.9) * s;
+  const height = (8.2 + hash01(seed, 6) * 0.9) * s;
+  const base = 0.35 * s;
+  const offset = hash01(seed, 7) * Math.PI;
+  for (let i = 0; i < 3; i++) {
+    foliageCard(
+      foliage,
+      0,
+      0,
+      x,
+      base + height / 2,
+      z,
+      width,
+      height,
+      offset + (i * Math.PI) / 3,
+      tint,
     );
-    geo.rotateY(hash01(i + seed, 12) * Math.PI * 2);
-    geo.translate(
-      x + (hash01(i + seed, 14) - 0.5) * 0.22 * s,
-      y,
-      z + (hash01(i + seed, 15) - 0.5) * 0.22 * s,
-    );
-    // Lower tiers are darker; upper tiers catch more light.
-    const colour = i % 2 === 0 ? tint : FOLIAGE[(seed + i) % FOLIAGE.length];
-    parts.push(colorize(geo, colour));
   }
 }
 
 function addBroadleaf(
   parts: THREE.BufferGeometry[],
+  foliage: THREE.BufferGeometry[],
   x: number,
   z: number,
   s: number,
   seed: number,
 ): void {
-  parts.push(cylinder(0.23 * s, 2.4 * s, x, 1.2 * s, z, TRUNK, 7, 0.13 * s));
-  const tint = FOLIAGE[seed % FOLIAGE.length];
-  const blobs: Array<[number, number, number, number, number]> = [
-    [0, 4.2, 0, 1.72, 1],
-    [1.15, 3.65, 0.45, 1.28, 1],
-    [-1.1, 3.8, -0.4, 1.22, 1],
-    [0.35, 5.25, -0.25, 1.28, 1],
-    [-0.5, 3.35, 1.05, 1.0, 0],
-    [0.6, 3.5, -1.05, 0.95, 0],
-    [-0.85, 4.85, 0.75, 1.05, 0],
-  ];
-  for (let i = 0; i < blobs.length; i++) {
-    const [ox, oy, oz, radius, detail] = blobs[i];
-    const jx = (hash01(i + seed, 21) - 0.5) * 0.5;
-    const jz = (hash01(i + seed, 22) - 0.5) * 0.5;
-    const bx = x + (ox + jx) * s;
-    const bz = z + (oz + jz) * s;
-    const by = oy * s;
-    if (i === 1) {
-      parts.push(limb(x, 2.0 * s, z, bx, by - 0.2 * s, bz, 0.1 * s, TRUNK));
-    } else if (i === 2) {
-      parts.push(limb(x, 1.9 * s, z, bx, by - 0.2 * s, bz, 0.09 * s, TRUNK));
-    }
-    const colour =
-      i === 3
-        ? FOLIAGE[(seed + 2) % FOLIAGE.length]
-        : i % 2 === 0
-          ? tint
-          : FOLIAGE[(seed + i) % FOLIAGE.length];
-    parts.push(
-      organicBlob(radius * s * (0.9 + hash01(i + seed, 24) * 0.2), bx, by, bz, colour, seed * 13 + i, detail, 0.86),
+  const tint = FOLIAGE_TINTS[(seed + 2) % FOLIAGE_TINTS.length];
+  parts.push(cylinder(0.24 * s, 3.2 * s, x, 1.6 * s, z, TRUNK, 8, 0.13 * s));
+  parts.push(limb(x, 2.5 * s, z, x + 1.0 * s, 3.9 * s, z + 0.4 * s, 0.1 * s, TRUNK));
+  parts.push(limb(x, 2.3 * s, z, x - 0.95 * s, 3.8 * s, z - 0.35 * s, 0.095 * s, TRUNK));
+  parts.push(limb(x, 2.7 * s, z, x + 0.2 * s, 4.4 * s, z - 0.6 * s, 0.085 * s, TRUNK));
+  const width = (5.8 + hash01(seed, 14) * 1.2) * s;
+  const height = (5.0 + hash01(seed, 16) * 0.9) * s;
+  const base = 2.15 * s;
+  const offset = hash01(seed, 17) * Math.PI;
+  for (let i = 0; i < 3; i++) {
+    foliageCard(
+      foliage,
+      1,
+      0,
+      x,
+      base + height / 2,
+      z,
+      width,
+      height,
+      offset + (i * Math.PI) / 3,
+      tint,
     );
   }
 }
 
 function addBush(
-  parts: THREE.BufferGeometry[],
+  _parts: THREE.BufferGeometry[],
+  foliage: THREE.BufferGeometry[],
   x: number,
   z: number,
   scale: number,
   seed = 1,
 ): void {
-  parts.push(
-    organicBlob(0.86 * scale, x, 0.52 * scale, z, BUSH_TINTS[seed % BUSH_TINTS.length], seed, 0, 0.72),
-  );
-  parts.push(
-    organicBlob(
-      0.58 * scale,
-      x + 0.74 * scale,
-      0.36 * scale,
-      z - 0.42 * scale,
-      BUSH_TINTS[(seed + 1) % BUSH_TINTS.length],
-      seed + 3,
+  const tint = FOLIAGE_TINTS[(seed + 1) % FOLIAGE_TINTS.length];
+  const width = (2.5 + hash01(seed, 21) * 0.7) * scale;
+  const height = (1.9 + hash01(seed, 22) * 0.4) * scale;
+  const offset = hash01(seed, 23) * Math.PI;
+  for (let i = 0; i < 2; i++) {
+    foliageCard(
+      foliage,
       0,
-      0.72,
-    ),
-  );
-  parts.push(
-    organicBlob(
-      0.46 * scale,
-      x - 0.55 * scale,
-      0.3 * scale,
-      z + 0.35 * scale,
-      BUSH_TINTS[(seed + 2) % BUSH_TINTS.length],
-      seed + 5,
-      0,
-      0.72,
-    ),
-  );
-  // Dry grass tufts around the bush.
-  for (let i = 0; i < 5; i++) {
-    const a = hash01(i + seed, 31) * Math.PI * 2;
-    const r = (0.8 + hash01(i + seed, 32) * 0.8) * scale;
-    const tuftX = x + Math.cos(a) * r;
-    const tuftZ = z + Math.sin(a) * r;
-    const h = (0.35 + hash01(i + seed, 33) * 0.35) * scale;
-    const geo = new THREE.ConeGeometry(0.13 * scale, h, 4);
-    geo.translate(tuftX, h / 2, tuftZ);
-    parts.push(colorize(geo, i % 2 === 0 ? '#76804E' : '#8A8255'));
+      1,
+      x,
+      0.04 + height / 2,
+      z,
+      width,
+      height,
+      offset + (i * Math.PI) / 2,
+      tint,
+    );
+  }
+}
+
+/** Roadside tree line on the grass, drawn with the same foliage cards as the near trees. */
+function addTreeLine(foliage: THREE.BufferGeometry[], variant: number): void {
+  for (let i = 0; i < 14; i++) {
+    const z = -(i * 7.2 + 3 + (variant % 3));
+    const rightX = 31 + ((i * 7 + variant * 5) % 19);
+    const leftX = -(31 + ((i * 5 + variant * 3) % 21));
+    const scale = 0.85 + ((i + variant) % 3) * 0.22;
+    for (const [x, side] of [
+      [rightX, 0],
+      [leftX, 1],
+    ] as const) {
+      const seed = i * 5 + variant * 11 + side * 3;
+      const tint = FOLIAGE_TINTS[seed % FOLIAGE_TINTS.length];
+      const pine = (i + variant + side) % 2 === 0;
+      const width = (pine ? 4.6 : 6.0) * scale;
+      const height = (pine ? 8.0 : 5.4) * scale;
+      const base = pine ? 0.4 : 2.2 * scale;
+      const offset = hash01(seed, 31) * Math.PI;
+      for (let c = 0; c < 2; c++) {
+        foliageCard(
+          foliage,
+          pine ? 0 : 1,
+          0,
+          x,
+          base + height / 2,
+          z,
+          width,
+          height,
+          offset + (c * Math.PI) / 2,
+          tint,
+        );
+      }
+    }
   }
 }
 
@@ -661,8 +693,16 @@ function addBillboard(
   }
 }
 
-/** Variant props for one segment: lamps, trees, bushes and landmarks per variant. */
-export function createPropVariant(variant: number, sparse: boolean): THREE.BufferGeometry {
+/**
+ * Variant props for one segment: lamps, trees, bushes and landmarks per variant. Foliage
+ * cards (tree crowns and bushes) are collected in `foliage` for the alpha-tested mesh;
+ * solid props (lamps, rocks, signs, structures, trunks) use the vertex-colour mesh.
+ */
+export function createPropVariant(
+  variant: number,
+  sparse: boolean,
+  foliage: THREE.BufferGeometry[] = [],
+): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   addLampPost(parts, -25);
   addLampPost(parts, -75);
@@ -671,9 +711,10 @@ export function createPropVariant(variant: number, sparse: boolean): THREE.Buffe
   for (let i = 0; i < count; i++) {
     const tree = trees[i];
     const seed = variant * 7 + i * 3 + 1;
-    if (tree.kind === 'pine') addPine(parts, tree.x, tree.z, tree.scale, seed);
-    else addBroadleaf(parts, tree.x, tree.z, tree.scale, seed);
+    if (tree.kind === 'pine') addPine(parts, foliage, tree.x, tree.z, tree.scale, seed);
+    else addBroadleaf(parts, foliage, tree.x, tree.z, tree.scale, seed);
   }
+  addTreeLine(foliage, variant);
   if (sparse) return mergeParts(parts);
 
   const dummySigns: THREE.BufferGeometry[] = [];
@@ -682,40 +723,40 @@ export function createPropVariant(variant: number, sparse: boolean): THREE.Buffe
     case 0:
       addOverheadSign(parts, dummySigns, false, variant, -44);
       addBillboard(parts, dummyBillboards, 0, -70, false);
-      addBush(parts, 10.5, -56, 1.1, 3);
-      addBush(parts, -10.5, -18, 0.9, 5);
+      addBush(parts, foliage, 10.5, -56, 1.1, 3);
+      addBush(parts, foliage, -10.5, -18, 0.9, 5);
       addRock(parts, 13, -60, 1.0, 4);
       break;
     case 1:
       addOverpass(parts, dummySigns, false, -50);
       addRock(parts, 12.5, -82, 1.2, 6);
-      addBush(parts, 10.8, -14, 1.0, 2);
-      addBush(parts, -10.8, -80, 0.9, 7);
+      addBush(parts, foliage, 10.8, -14, 1.0, 2);
+      addBush(parts, foliage, -10.8, -80, 0.9, 7);
       break;
     case 2:
       addOverheadSign(parts, dummySigns, false, variant, -50);
       addUtilityPole(parts, -18);
       addUtilityPole(parts, -68);
       parts.push(box(2.6, 0.025, 0.025, 10.2, 7.95, -43, '#1A1B1E'));
-      addBush(parts, 10.5, -92, 1.2, 1);
+      addBush(parts, foliage, 10.5, -92, 1.2, 1);
       addCallBox(parts, -34);
       break;
     case 3:
       addBillboard(parts, dummyBillboards, 1, -58, false);
       addRock(parts, -11.5, -70, 1.1, 8);
-      addBush(parts, 11, -22, 0.9, 4);
-      addBush(parts, -10.6, -44, 1.0, 9);
+      addBush(parts, foliage, 11, -22, 0.9, 4);
+      addBush(parts, foliage, -10.6, -44, 1.0, 9);
       break;
     default:
       addOverpass(parts, dummySigns, false, -50);
       addOverheadSign(parts, dummySigns, false, 0, -86);
-      addBush(parts, 10.6, -86, 1.0, 6);
+      addBush(parts, foliage, 10.6, -86, 1.0, 6);
       addRock(parts, 14, -30, 0.9, 2);
       break;
   }
   // A few extra bushes and rocks close to the guardrail on every dense variant.
-  addBush(parts, 10.4, -40, 0.85, variant + 2);
-  addBush(parts, -10.6, -84, 0.8, variant + 5);
+  addBush(parts, foliage, 10.4, -40, 0.85, variant + 2);
+  addBush(parts, foliage, -10.6, -84, 0.8, variant + 5);
   addRock(parts, 12.2, -34, 0.8, variant + 9);
   return mergeParts(parts);
 }
@@ -809,8 +850,9 @@ interface BuildingSpec {
   mast?: boolean;
 }
 
-// Facade atlas: 2 columns x 4 rows of 256 px tiles (tile 6 roof, tile 7 plain concrete).
-const ATLAS_COLS = 2;
+// Facade atlas: 4 columns x 4 rows of 256 px tiles (tile 6 roof, tile 7 plain concrete,
+// tile 8 dark glass, 9 industrial, 10 storefront, 11 awning, 12 gravel roof, 13 metal).
+const ATLAS_COLS = 4;
 const ATLAS_ROWS = 4;
 
 function tileRect(tile: number): { u0: number; v0: number; u1: number; v1: number } {
@@ -836,6 +878,7 @@ function addTexturedQuad(
   v0: number,
   u1: number,
   v1: number,
+  colour: readonly [number, number, number] = [1, 1, 1],
 ): void {
   const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] as const;
   const e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]] as const;
@@ -864,15 +907,18 @@ function addTexturedQuad(
   const positions: number[] = [];
   const normals: number[] = [];
   const uvArray: number[] = [];
+  const colourArray: number[] = [];
   for (let i = 0; i < 6; i++) {
     positions.push(order[i][0], order[i][1], order[i][2]);
     normals.push(normal[0], normal[1], normal[2]);
     uvArray.push(uvs[i][0], uvs[i][1]);
+    colourArray.push(colour[0], colour[1], colour[2]);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvArray, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colourArray, 3));
   parts.push(geometry);
 }
 
@@ -911,21 +957,42 @@ interface Block {
   tile: number;
   roof: boolean;
   parapet: boolean;
+  groundTile?: number;
+  tint?: [number, number, number];
 }
 
 function addBlock(parts: THREE.BufferGeometry[], block: Block): void {
-  const { w, d, cx, cz, y0, h, tile } = block;
+  const { w, d, cx, cz, y0, h, tile, groundTile, tint } = block;
   const x0 = cx - w / 2;
   const x1 = cx + w / 2;
   const z0 = cz - d / 2;
   const z1 = cz + d / 2;
-  const y1 = y0 + h;
   const f = tileRect(tile);
+  if (groundTile !== undefined && h > 14) {
+    // Ground-floor shop band: one tile row (two floors of the atlas) about 6.4 m tall.
+    const baseH = 6.4;
+    addBlock(parts, { w, d, cx, cz, y0, h: baseH, tile: groundTile, roof: false, parapet: false, tint });
+    addBlock(parts, {
+      w,
+      d,
+      cx,
+      cz,
+      y0: y0 + baseH,
+      h: h - baseH,
+      tile,
+      roof: block.roof,
+      parapet: block.parapet,
+      tint,
+    });
+    return;
+  }
+  const y1 = y0 + h;
   // Even bay and floor counts so each quad maps a full 2x2-window atlas tile.
   const bays = Math.max(2, 2 * Math.round(w / 6.6));
   const floors = Math.max(2, 2 * Math.round(h / 6.4));
   const nx = bays / 2;
   const ny = floors / 2;
+  const shade = tint ?? [1, 1, 1];
   for (let ix = 0; ix < nx; ix++) {
     const xa = x0 + (ix / nx) * w;
     const xb = x0 + ((ix + 1) / nx) * w;
@@ -934,15 +1001,15 @@ function addBlock(parts: THREE.BufferGeometry[], block: Block): void {
     for (let iy = 0; iy < ny; iy++) {
       const ya = y0 + (iy / ny) * h;
       const yb = y0 + ((iy + 1) / ny) * h;
-      addTexturedQuad(parts, [xa, ya, z1], [xb, ya, z1], [xb, yb, z1], [xa, yb, z1], [0, 0, 1], f.u0, f.v0, f.u1, f.v1);
-      addTexturedQuad(parts, [xb, ya, z0], [xa, ya, z0], [xa, yb, z0], [xb, yb, z0], [0, 0, -1], f.u0, f.v0, f.u1, f.v1);
-      addTexturedQuad(parts, [x0, ya, za], [x0, ya, zb], [x0, yb, zb], [x0, yb, za], [-1, 0, 0], f.u0, f.v0, f.u1, f.v1);
-      addTexturedQuad(parts, [x1, ya, zb], [x1, ya, za], [x1, yb, za], [x1, yb, zb], [1, 0, 0], f.u0, f.v0, f.u1, f.v1);
+      addTexturedQuad(parts, [xa, ya, z1], [xb, ya, z1], [xb, yb, z1], [xa, yb, z1], [0, 0, 1], f.u0, f.v0, f.u1, f.v1, shade);
+      addTexturedQuad(parts, [xb, ya, z0], [xa, ya, z0], [xa, yb, z0], [xb, yb, z0], [0, 0, -1], f.u0, f.v0, f.u1, f.v1, shade);
+      addTexturedQuad(parts, [x0, ya, za], [x0, ya, zb], [x0, yb, zb], [x0, yb, za], [-1, 0, 0], f.u0, f.v0, f.u1, f.v1, shade);
+      addTexturedQuad(parts, [x1, ya, zb], [x1, ya, za], [x1, yb, za], [x1, yb, zb], [1, 0, 0], f.u0, f.v0, f.u1, f.v1, shade);
     }
   }
   if (block.roof) {
     const r = tileRect(6);
-    addTexturedQuad(parts, [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [0, 1, 0], r.u0, r.v0, r.u1, r.v1);
+    addTexturedQuad(parts, [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [0, 1, 0], r.u0, r.v0, r.u1, r.v1, shade);
   }
   if (block.parapet) {
     const ph = 0.75;
@@ -955,6 +1022,20 @@ function addBlock(parts: THREE.BufferGeometry[], block: Block): void {
 }
 
 function addBuilding(parts: THREE.BufferGeometry[], spec: BuildingSpec): void {
+  const seed = Math.abs(Math.round(spec.x + spec.z));
+  const palette: Record<number, [number, number, number]> = {
+    0: [0.92, 0.96, 1.0],
+    1: [0.9, 0.97, 0.96],
+    2: [1.0, 0.97, 0.92],
+    3: [1.0, 0.94, 0.88],
+    4: [0.97, 0.97, 0.95],
+    5: [0.88, 0.9, 0.94],
+  };
+  const baseTint = palette[spec.tile] ?? [1, 1, 1];
+  const vary = 0.9 + hash01(seed, 37) * 0.14;
+  const tint: [number, number, number] = [baseTint[0] * vary, baseTint[1] * vary, baseTint[2] * vary];
+  // Taller towers get a street-level shop band; glass towers get a dark lobby glass band.
+  const groundTile = spec.h >= 28 ? (spec.tile === 3 ? 11 : spec.tile === 2 || spec.tile === 4 ? 10 : 8) : spec.h > 12 ? 8 : undefined;
   addBlock(parts, {
     w: spec.w,
     d: spec.d,
@@ -965,6 +1046,8 @@ function addBuilding(parts: THREE.BufferGeometry[], spec: BuildingSpec): void {
     tile: spec.tile,
     roof: true,
     parapet: true,
+    groundTile,
+    tint,
   });
   let top = spec.h;
   let topW = spec.w;
@@ -983,13 +1066,13 @@ function addBuilding(parts: THREE.BufferGeometry[], spec: BuildingSpec): void {
       tile: spec.setbackTile ?? spec.tile,
       roof: true,
       parapet: true,
+      tint,
     });
     top = spec.h + h2;
     topW = w2;
     topD = d2;
   }
   // Roof plant: air handling boxes, lift overrun and an antenna mast.
-  const seed = Math.abs(Math.round(spec.x + spec.z));
   addUVBox(parts, 2.4, 1.2, 1.8, spec.x - topW * 0.2, top + 0.6, spec.z - topD * 0.15, 7);
   addUVBox(parts, 1.6, 0.9, 1.4, spec.x + topW * 0.12, top + 0.45, spec.z + topD * 0.16, 7);
   if (hash01(seed, 41) > 0.4) {
@@ -1060,39 +1143,11 @@ function buildBuildingsGeometry(variant: number): THREE.BufferGeometry {
 }
 
 /**
- * Far scenery for one segment: layered mountain ridges plus roadside tree lines. Hidden
- * trees on Low still leave the mountains visible because both share this geometry.
+ * Far scenery for one segment: the smooth ridged mountain range. Tree lines live in the
+ * foliage variants so every tree uses the same detailed leaf cards.
  */
 export function createFarVariant(variant: number): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [createMountainRangeGeometry(variant)];
-  const farPine = ['#3B4E3A', '#43573F', '#4A5E45'] as const;
-  const farBroad = ['#47583B', '#3F5037', '#52623F'] as const;
-  for (let i = 0; i < 12; i++) {
-    const z = -(i * 9 + 5);
-    const rightX = 32 + ((i * 7 + variant * 5) % 18);
-    const leftX = -(32 + ((i * 5 + variant * 3) % 20));
-    const scale = 0.8 + ((i + variant) % 3) * 0.25;
-    for (const [x, side] of [
-      [rightX, 0],
-      [leftX, 1],
-    ] as const) {
-      const seed = i * 5 + variant * 11 + side * 3;
-      if ((i + variant + side) % 2 === 0) {
-        const tint = farPine[seed % farPine.length];
-        parts.push(cylinder(0.2 * scale, 2.4 * scale, x, 1.2 * scale, z, '#4C3E31', 5));
-        parts.push(cone(2.5 * scale, 4.4 * scale, x, 3.2 * scale, z, tint, 7));
-        parts.push(cone(1.9 * scale, 3.6 * scale, x, 4.9 * scale, z, farPine[(seed + 1) % farPine.length], 7));
-        parts.push(cone(1.2 * scale, 2.7 * scale, x, 6.3 * scale, z, tint, 7));
-      } else {
-        const tint = farBroad[seed % farBroad.length];
-        parts.push(cylinder(0.22 * scale, 2.2 * scale, x, 1.1 * scale, z, '#4C3E31', 5));
-        parts.push(organicBlob(2.2 * scale, x, 3.6 * scale, z, tint, seed, 0, 0.82));
-        parts.push(organicBlob(1.5 * scale, x + 1.2 * scale, 3.0 * scale, z + 0.3, farBroad[(seed + 1) % farBroad.length], seed + 2, 0, 0.82));
-        parts.push(organicBlob(1.3 * scale, x - 1.1 * scale, 3.2 * scale, z - 0.3, tint, seed + 4, 0, 0.82));
-      }
-    }
-  }
-  return mergeParts(parts);
+  return createMountainRangeGeometry(variant);
 }
 
 export interface HighwayKit {
@@ -1103,6 +1158,8 @@ export interface HighwayKit {
   lightPoolGeometry: THREE.BufferGeometry;
   propVariants: THREE.BufferGeometry[];
   sparseVariants: THREE.BufferGeometry[];
+  foliageVariants: THREE.BufferGeometry[];
+  sparseFoliageVariants: THREE.BufferGeometry[];
   farVariants: THREE.BufferGeometry[];
   signVariants: THREE.BufferGeometry[];
   billboardVariants: THREE.BufferGeometry[];
@@ -1114,6 +1171,7 @@ export interface HighwayKit {
   emissiveMaterial: THREE.MeshBasicMaterial;
   lightPoolMaterial: THREE.MeshBasicMaterial;
   farMaterial: THREE.MeshStandardMaterial;
+  foliageMaterial: THREE.MeshLambertMaterial;
   groundMaterial: THREE.MeshStandardMaterial;
   signMaterial: THREE.MeshStandardMaterial;
   billboardMaterial: THREE.MeshStandardMaterial;
@@ -1135,13 +1193,19 @@ export function createHighwayKit(): HighwayKit {
 
   const propVariants: THREE.BufferGeometry[] = [];
   const sparseVariants: THREE.BufferGeometry[] = [];
+  const foliageVariants: THREE.BufferGeometry[] = [];
+  const sparseFoliageVariants: THREE.BufferGeometry[] = [];
   const farVariants: THREE.BufferGeometry[] = [];
   const signVariants: THREE.BufferGeometry[] = [];
   const billboardVariants: THREE.BufferGeometry[] = [];
   const buildingsVariants: THREE.BufferGeometry[] = [];
   for (let v = 0; v < SCENERY_VARIANTS; v++) {
-    propVariants.push(createPropVariant(v, false));
-    sparseVariants.push(createPropVariant(v, true));
+    const denseFoliage: THREE.BufferGeometry[] = [];
+    const sparseFoliage: THREE.BufferGeometry[] = [];
+    propVariants.push(createPropVariant(v, false, denseFoliage));
+    sparseVariants.push(createPropVariant(v, true, sparseFoliage));
+    foliageVariants.push(mergeParts(denseFoliage));
+    sparseFoliageVariants.push(mergeParts(sparseFoliage));
     farVariants.push(createFarVariant(v));
     signVariants.push(buildSignGeometry(v));
     billboardVariants.push(buildBillboardGeometry(v));
@@ -1156,6 +1220,7 @@ export function createHighwayKit(): HighwayKit {
   const facade = createFacadeTextures();
   const signTexture = createSignTexture();
   const billboardTexture = createBillboardTexture();
+  const foliageAtlas = createFoliageAtlas();
   if (asphalt) asphalt.repeat.set(1, 2);
   if (asphaltRoughness) asphaltRoughness.repeat.set(1, 2);
   if (asphaltNormal) asphaltNormal.repeat.set(1, 2);
@@ -1170,6 +1235,7 @@ export function createHighwayKit(): HighwayKit {
     facade?.emissive ?? null,
     signTexture,
     billboardTexture,
+    foliageAtlas,
   ];
   const textures: THREE.Texture[] = textureSources.filter((t): t is THREE.Texture => t !== null);
 
@@ -1215,6 +1281,13 @@ export function createHighwayKit(): HighwayKit {
     roughness: 1,
     metalness: 0,
   });
+  const foliageMaterial = new THREE.MeshLambertMaterial({
+    color: foliageAtlas ? '#ffffff' : '#3f5336',
+    vertexColors: true,
+    map: foliageAtlas ?? null,
+    alphaTest: foliageAtlas ? 0.42 : 0,
+    side: THREE.DoubleSide,
+  });
   const groundMaterial = new THREE.MeshStandardMaterial({
     color: ground ? '#ffffff' : VISUAL.dryGrass,
     roughness: 1,
@@ -1246,6 +1319,7 @@ export function createHighwayKit(): HighwayKit {
   }
   const buildingMaterial = new THREE.MeshStandardMaterial({
     color: facade ? '#ffffff' : '#6A7790',
+    vertexColors: true,
     roughness: 0.84,
     metalness: 0.02,
     emissive: '#ffffff',
@@ -1264,6 +1338,8 @@ export function createHighwayKit(): HighwayKit {
     lightPoolGeometry: createLightPoolGeometry(),
     propVariants,
     sparseVariants,
+    foliageVariants,
+    sparseFoliageVariants,
     farVariants,
     signVariants,
     billboardVariants,
@@ -1275,6 +1351,7 @@ export function createHighwayKit(): HighwayKit {
     emissiveMaterial,
     lightPoolMaterial,
     farMaterial,
+    foliageMaterial,
     groundMaterial,
     signMaterial,
     billboardMaterial,
@@ -1291,6 +1368,8 @@ export function disposeHighwayKit(kit: HighwayKit): void {
   kit.lightPoolGeometry.dispose();
   for (const g of kit.propVariants) g.dispose();
   for (const g of kit.sparseVariants) g.dispose();
+  for (const g of kit.foliageVariants) g.dispose();
+  for (const g of kit.sparseFoliageVariants) g.dispose();
   for (const g of kit.farVariants) g.dispose();
   for (const g of kit.signVariants) g.dispose();
   for (const g of kit.billboardVariants) g.dispose();
@@ -1302,6 +1381,7 @@ export function disposeHighwayKit(kit: HighwayKit): void {
   kit.emissiveMaterial.dispose();
   kit.lightPoolMaterial.dispose();
   kit.farMaterial.dispose();
+  kit.foliageMaterial.dispose();
   kit.groundMaterial.dispose();
   kit.signMaterial.dispose();
   kit.billboardMaterial.dispose();

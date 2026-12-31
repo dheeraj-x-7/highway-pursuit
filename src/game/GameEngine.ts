@@ -114,6 +114,7 @@ export class GameEngine implements GameBridge {
   private gameOverBlend = 0;
   private playerVisual: PlayerVisual;
   private playerVisualKind: 'procedural' | 'gltf' = 'procedural';
+  private policeVisualKind: 'procedural' | 'gltf' = 'procedural';
   private assetsSettled = false;
   private assetProgress = 0;
   private readonly input: InputManager;
@@ -466,6 +467,7 @@ export class GameEngine implements GameBridge {
       nightFactor: number;
       damageStage: string;
       nearestPoliceM: number | null;
+      policeVisual: 'procedural' | 'gltf';
     };
   } {
     return {
@@ -502,6 +504,7 @@ export class GameEngine implements GameBridge {
         nightFactor: this.nightFactor,
         damageStage: damageStage(this.player.damage),
         nearestPoliceM: this.police.nearestGap(this.player.body.s),
+        policeVisual: this.policeVisualKind,
       },
     };
   }
@@ -962,8 +965,8 @@ export class GameEngine implements GameBridge {
   }
 
   /**
-   * Fetches and parses the licensed player GLB. When it succeeds the procedural fallback
-   * is replaced before the menu opens; on failure the procedural car stays in use.
+   * Fetches and parses the licensed vehicle GLBs. Each model swaps in before the menu opens;
+   * on failure its procedural vehicle stays in use.
    */
   private loadPlayerModel(): void {
     this.assetLoader
@@ -972,23 +975,43 @@ export class GameEngine implements GameBridge {
       })
       .then(async (loaded) => {
         if (this.disposed) return;
-        const data = loaded.models.get('player_pursuit_gt');
-        if (!data) throw new Error('Player model is not in the manifest');
-        const model = await parseGltfModel(data);
-        if (this.disposed) return;
-        const next = createPlayerConceptVisual(model, this.blobShadow);
-        this.scene.remove(this.playerVisual.root);
-        this.playerVisual.dispose();
-        this.playerVisual = next;
-        this.playerVisualKind = 'gltf';
-        this.scene.add(next.root);
-        next.setBlobVisible(!GRAPHICS_PROFILES[this.effectiveProfile].shadows);
-        next.setNight(this.nightFactor);
-        next.reset();
+        const playerData = loaded.models.get('player_pursuit_gt');
+        if (playerData) {
+          try {
+            const model = await parseGltfModel(playerData);
+            if (this.disposed) return;
+            const next = createPlayerConceptVisual(model, this.blobShadow);
+            this.scene.remove(this.playerVisual.root);
+            this.playerVisual.dispose();
+            this.playerVisual = next;
+            this.playerVisualKind = 'gltf';
+            this.scene.add(next.root);
+            next.setBlobVisible(!GRAPHICS_PROFILES[this.effectiveProfile].shadows);
+            next.setNight(this.nightFactor);
+            next.reset();
+          } catch (error: unknown) {
+            if (import.meta.env.DEV) {
+              console.warn('[Highway Pursuit] Player GLB unavailable; keeping the procedural car.', error);
+            }
+          }
+        }
+        const policeData = loaded.models.get('police_interceptor');
+        if (policeData) {
+          try {
+            const model = await parseGltfModel(policeData);
+            if (this.disposed) return;
+            this.police.useGltfModel(model);
+            this.policeVisualKind = 'gltf';
+          } catch (error: unknown) {
+            if (import.meta.env.DEV) {
+              console.warn('[Highway Pursuit] Police GLB unavailable; keeping the procedural interceptor.', error);
+            }
+          }
+        }
       })
       .catch((error: unknown) => {
         if (import.meta.env.DEV) {
-          console.warn('[Highway Pursuit] Player GLB unavailable; keeping the procedural car.', error);
+          console.warn('[Highway Pursuit] Vehicle GLBs unavailable; keeping procedural vehicles.', error);
         }
       })
       .finally(() => {
@@ -1013,7 +1036,7 @@ export class GameEngine implements GameBridge {
       let label: string;
       if (!this.assetsSettled) {
         progress = 0.08 + this.assetProgress * 0.82;
-        label = 'Loading Pursuit GT...';
+        label = 'Loading vehicles...';
       } else {
         progress = 0.9 + waitT * 0.09;
         label = waitT < 0.5 ? 'Building highway...' : 'Painting the sunset...';

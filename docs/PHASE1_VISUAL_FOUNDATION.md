@@ -234,16 +234,109 @@ Production build (`npm run preview`, 1366 × 768):
 
 ## 10. Remaining issues and limits
 
-- **Police car asset:** kept procedural (no suitable licensed GLB found); it is upgraded
-  but still less detailed than the licensed player car.
+> Items marked **[fixed in Phase 1.1]** were addressed by the follow-up visual correction
+> pass; see the Phase 1.1 addendum at the end and `docs/screenshots/phase1-1/`.
+
+- **Police car asset:** **[fixed in Phase 1.1]** replaced by a licensed detailed GLB.
 - **Player car triangles:** 130k triangles is the largest single cost. On the integrated GPU
   this may reduce FPS; measure on real hardware. If needed, a future pass can add a low-poly
   LOD or decimate further.
-- **Mountain palette:** distant ridges read pale under fog haze in daylight (atmospheric,
-  but a little washed out).
+- **Mountain palette:** **[fixed in Phase 1.1]** sharper ridged terrain, closer ranges,
+  darker palette and longer day fog distances.
 - **Not verified:** real integrated-GPU FPS/heat, manual keyboard feel, audio (muted in
   headless), Firefox, Edge, real mobile devices, Low/High profile measurements after Phase 1
   (only Medium was measured; shared code paths and unit tests pass).
 - **Phase 2+ items intentionally not started:** new physics, drifting, open world, police
   capture logic, damage mechanics, dynamic weather, missions, rewards, garage, upgrades,
   progression.
+
+## 11. Phase 1.1 addendum — visual correction and quality improvement (2026-12-31)
+
+Phase 1.1 fixed the visual gaps listed in section 10 without touching gameplay rules,
+physics, police AI, UI flows or Phase 2 work. Only the files listed below changed.
+
+### 11.1 Police interceptor
+
+- Procedural model replaced by `public/assets/models/police_interceptor.glb`: a licensed
+  detailed sedan based on "Crown Victoria 2008 P71" (distant mesh) by **My Garage**
+  (`sunoj/my-garage-models`), CC BY-SA 4.0. Full source, licence, attribution, changes and
+  restrictions: `docs/ASSET_LICENSES.md` §1.2 and `public/assets/CREDITS.md`.
+- Offline conversion with `scripts/optimize-police-model.mjs`: decoded meshopt source,
+  rotated front to −Z, grounded wheels, split four rotating wheels, merged the body into
+  named meshes with vertex colours, baked the white roof and wrote an uncompressed GLB:
+  **1,273,468 bytes, 51,829 triangles, 11 meshes** (source was 313,380 bytes but needed a
+  runtime meshopt decoder; the 2.45 MB 529k-triangle full model was rejected as too heavy).
+- Runtime `PoliceInterceptorVisual` (with shared `PoliceModelResource`): owned PBR/basic
+  materials, black body, white roof and clean white door panels, generic "POLICE" decal
+  (dark navy on white), glass, glowing head/tail/marker lamps, a new roof light bar with
+  red/blue lenses and brighter flashing meshes, rotating wheels with axle split, blob shadow
+  and night factor. One `advance(dt, speed)` call in `PoliceSystem.render` rolls wheels.
+- `PoliceSystem.useGltfModel` swaps handles once after load and keeps active/visible state,
+  night, blob shadow and all physics/AI code unchanged. If the fetch or parse fails, the
+  procedural interceptor stays; `getDebugState().world.policeVisual` reports the mode.
+  `GameEngine` loads both GLBs independently, each with its own try/catch and fallback.
+
+### 11.2 Environment
+
+- **Trees and bushes:** replaced cone/stacked shapes with alpha-tested cross-plane foliage
+  cards (3 crossed cards per tree, 2 for far tree line/bushes) using a new procedural 2×2
+  atlas (pine, broadleaf, bush) and 3D trunks and limbs. `alphaTest: 0.42`, no blended
+  transparency. The far tree line now uses cards; `farVariants` are mountains only.
+- **Mountains** (`src/game/world/mountains.ts`): rewritten ridged multi-octave terrain with
+  stronger crag noise, sharper crests, 38 × 11 near ranges (z −212..−392) and 30 × 9 distant
+  ranges (z −372..−520), about 1,900 triangles per variant; darker forest/slope/rock bands
+  and sparser snow caps.
+- **Fog:** day fog distances extended on all profiles (Low 220/540, Medium 270/680, High
+  290/740; Phase 1 was 150/320, 200/450, 220/480) so mountains no longer wash pale.
+- **Buildings:** facade atlas grew from 512² to 1024² with 16 tiles (dark glass, industrial,
+  storefront, awning, gravel roof, metal panel, ribbed concrete, dark brick added), ground-
+  floor shop bands on tall/mid buildings, per-building tint variation and shopfront detail.
+  Existing tile indices 6 (roof) and 7 (plain) and roof plant are unchanged.
+- **Roadside:** signs, billboards, lamps, barriers, guardrail posts and utility poles were
+  reviewed; no object needed a geometry change after the Phase 1 pass, and the new tree and
+  mountain work fixes the background behind them.
+
+### 11.3 Player car
+
+- The licensed `player_pursuit_gt.glb` is unchanged. Reviewed together with the police car
+  in `docs/screenshots/phase1-1/vehicles-together-day.jpg`: 2.0 m wide sports car next to the
+  2.0 m wide sedan, wheels on the road surface, correct stance and chase framing. Minor
+  specular speckles along panel seams are a pre-existing GLB/material artifact, not a
+  grounding or scale error.
+
+### 11.4 Verification and measurements
+
+- `npm run lint`, `npm test` (15 files, 94 tests) and `npm run build` pass.
+- Production build (`npm run preview`), headless Chrome 1366 × 768 on the target AMD Radeon
+  integrated GPU (ANGLE D3D11), while driving at about 233–235 km/h: **Medium day 60.1 FPS,
+  Medium night 57.5–60.0 FPS, Low 57.7 FPS, High 60.0 FPS, menu 57.2 FPS.** One ~0.2 s
+  frame hitch appeared in two samples (night, Low); a repeated night run had no slow frames.
+  Cause not isolated; no sustained drop.
+- Dev instrumentation, Medium, one active police unit: 124–136 draw calls and 381k–406k
+  triangles during the day/night chase. The GLB police visual has 26 meshes and 54,839
+  triangles in total (51,829-triangle body GLB plus light bar, lamps, decals and brake
+  lights), against 17 meshes and 8,752 triangles for the procedural fallback: about +46k
+  triangles per active unit. Phase 1 measured 366k–381k triangles and 117–127 draw calls.
+- Network (production, fresh load): both GLBs HTTP 200; player 2,478,412 bytes, police
+  1,273,468 bytes. No console errors or warnings in normal play.
+- Fallback: blocking `police_interceptor.glb` in dev and production still loads the menu and
+  runs the chase (production HUD 163 km/h, Stage 1, 119 m; dev `policeVisual:
+  'procedural'`, 17 fallback meshes, active unit present). Only the expected network error is
+  logged.
+- Development screenshots were captured with software WebGL (SwiftShader, about 3 FPS, not
+  representative of GPU speed); production gameplay shots were captured on the real GPU.
+  All frames in `docs/screenshots/phase1-1/` are real browser captures.
+- **Not verified:** real mobile devices, Firefox/Edge, manual keyboard feel, audio (muted in
+  headless), Low/High screenshots (FPS only). Phase 2 work not started.
+
+### 11.5 Files changed in Phase 1.1
+
+- New: `scripts/optimize-police-model.mjs`, `public/assets/models/police_interceptor.glb`,
+  `src/game/vehicles/PoliceInterceptorVisual.ts`, `docs/screenshots/phase1-1/*.jpg`.
+- Changed: `src/game/vehicles/PoliceFactory.ts`, `src/game/systems/PoliceSystem.ts`,
+  `src/game/assets/AssetManifest.ts`, `src/game/GameEngine.ts`,
+  `src/game/vehicles/vehicleTextures.ts`, `src/game/world/sceneryTextures.ts`,
+  `src/game/world/SceneryFactory.ts`, `src/game/world/HighwaySegment.ts`,
+  `src/game/world/mountains.ts`, `src/game/config/graphicsProfiles.ts`.
+- Docs: `docs/ASSET_LICENSES.md`, `public/assets/CREDITS.md`, `README.md`,
+  `docs/VISUAL_DESIGN.md`, `docs/TECHNICAL_ARCHITECTURE.md`, this file.

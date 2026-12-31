@@ -110,6 +110,35 @@ police AI, UI flows and Phase 2 systems are untouched.
   vehicles together, gameplay day/night, environment, trees, mountains, buildings, menus).
   Phase 1 frames for comparison are in `docs/screenshots/phase1/`.
 
+## Phase 2 — Driving physics and vehicle feel
+
+Phase 2 replaces the old lateral-slide steering with a lightweight arcade bicycle model.
+Gameplay rules, police AI, road, GLB models, UI flows and graphics profiles are preserved.
+
+- New 2D physics in `VehicleBody`: heading, angular velocity, forward and lateral velocity,
+  lateral tyre grip, speed-dependent steering angle, lateral-acceleration yaw cap (natural
+  understeer), a friction circle, handbrake drift with quick grip recovery, reverse after
+  braking, progressive acceleration, braking and coast drag. All handling values are in
+  `HANDLING` in `src/game/config/balance.ts`. Fixed 60 Hz step, no physics library and no
+  frame-loop allocation.
+- Controls: `Space` is now **handbrake / drift**, and `Shift` is nitro. Touch controls gain
+  a **Drift** button. How to Play text is updated.
+- Visuals driven by real physics: the car root follows heading; body roll, pitch and small
+  suspension movement follow acceleration; front wheels steer by the actual steering angle
+  and wheels roll with travel; rear wheels lock under handbrake. The chase camera follows a
+  blend of heading and travel direction. Tyre smoke and screech use real slip and handbrake.
+- Tests: new `DrivingPhysics.test.ts` (18 tests) plus updated vehicle and collision tests.
+  `npm test`: 16 files, 113 tests pass. Lint and production build pass.
+- Browser check (headless Chrome 1366 × 768, AMD Radeon integrated GPU via ANGLE D3D11,
+  Medium profile): all 11 driving scenarios passed in the dev build. Production build held
+  **59.97 FPS** (480 frames in 8 s, worst frame 17.9 ms) during medium-speed traffic and
+  police driving; 157 draw calls, 461,535 triangles, sim step 0.30 ms. No console errors,
+  warnings or failed requests; both GLBs loaded. Screenshots are in
+  `docs/screenshots/phase2/`. This is automated browser verification, not human feel testing;
+  touch, other browsers and long-session profiles were not re-checked.
+
+See [docs/PHASE2_DRIVING_PHYSICS.md](docs/PHASE2_DRIVING_PHYSICS.md) for details.
+
 ## Setup
 
 Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.
@@ -176,7 +205,7 @@ accounts and no multiplayer.
 - One mode: **Endless Pursuit**.
 - One player car, one sunset highway, neutral traffic (sedan, van, truck), police
   interceptors (1–3 active units, 2 on Low).
-- Arcade driving: accelerate, brake, steer, nitro.
+- Arcade driving: accelerate, brake, reverse, steer, handbrake drift, nitro.
 - Collisions and damage; the run ends at zero damage.
 - Distance, score, combo multiplier and Pursuit Points.
 - Main menu, Garage, Settings, How to Play, HUD, Pause, Game Over.
@@ -204,9 +233,10 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | Action | Desktop | Mobile |
 | --- | --- | --- |
 | Accelerate | `W` / `ArrowUp` | Automatic |
-| Brake | `S` / `ArrowDown` | Brake button |
+| Brake / reverse | `S` / `ArrowDown` | Brake button |
 | Steer | `A` / `D` / `ArrowLeft` / `ArrowRight` | Left / Right buttons |
-| Nitro | `Shift` / `Space` | Nitro button |
+| Handbrake / drift | `Space` | Drift button |
+| Nitro | `Shift` | Nitro button |
 | Pause / resume | `Escape` / `P` | Pause button |
 | Confirm in menus | `Enter` | Tap |
 
@@ -226,6 +256,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | [docs/OVERHAUL_NOTES.md](docs/OVERHAUL_NOTES.md) | Post-V1.0.0 visual and gameplay overhaul: changes, measurements, open checks |
 | [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md) | Third-party asset sources, licences, attribution, modifications and rejected candidates |
 | [docs/PHASE1_VISUAL_FOUNDATION.md](docs/PHASE1_VISUAL_FOUNDATION.md) | Phase 1 visual work: player GLB, environment, lighting, camera, measurements, screenshots, limits |
+| [docs/PHASE2_DRIVING_PHYSICS.md](docs/PHASE2_DRIVING_PHYSICS.md) | Phase 2 arcade physics, handling config, visuals, tests, browser checks, measurements, limits |
 | [docs/PORTAL_PACKAGE.md](docs/PORTAL_PACKAGE.md) | Portal description, controls and credits text |
 | [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 

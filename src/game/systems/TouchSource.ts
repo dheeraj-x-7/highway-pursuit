@@ -3,6 +3,7 @@ export class TouchSource {
   left = false;
   right = false;
   brake = false;
+  handbrake = false;
   nitro = false;
 
   setSteerLeft(active: boolean): void {
@@ -17,6 +18,10 @@ export class TouchSource {
     this.brake = active;
   }
 
+  setHandbrake(active: boolean): void {
+    this.handbrake = active;
+  }
+
   setNitro(active: boolean): void {
     this.nitro = active;
   }
@@ -25,6 +30,7 @@ export class TouchSource {
     this.left = false;
     this.right = false;
     this.brake = false;
+    this.handbrake = false;
     this.nitro = false;
   }
 }

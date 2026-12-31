@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HANDLING } from '../config/balance';
 import { approachExp, clamp, lerp } from '../core/math';
 import type { BlobShadowKit } from '../render/BlobShadow';
 
@@ -10,6 +11,13 @@ export interface VehicleVisualState {
   nitroActive: boolean;
   /** Player damage in 0..1 (0 = undamaged, 1 = destroyed). Optional for other cars. */
   damage?: number;
+  /** Physics-driven feedback for the player car. Other vehicles leave these undefined. */
+  heading?: number;
+  steeringAngle?: number;
+  handbrake?: boolean;
+  lateralVelocity?: number;
+  lateralAccel?: number;
+  longitudinalAccel?: number;
 }
 
 /** Shared visual interface for the player car (procedural fallback or loaded GLB). */
@@ -137,28 +145,42 @@ export class VehicleVisual {
     this.currentX = lerp(previousX, x, alpha);
     this.root.position.x = this.currentX;
     this.root.position.z = 0;
+    this.root.rotation.y = -(state.heading ?? 0);
 
-    const speedRatio = clamp(state.speed / 66.7, 0, 1.2);
+    const speedRatio = clamp(state.speed / HANDLING.maxSpeed, 0, 1.2);
     // Body roll leans outward in a turn; braking dips the nose; throttle lifts it.
-    const targetRoll = state.steer * 0.065 * Math.min(1, speedRatio);
-    const targetPitch = state.nitroActive
-      ? 0.035
-      : state.brake > 0 && state.speed > 4
-        ? -0.05
-        : state.throttle > 0
-          ? 0.018
-          : 0;
+    const targetRoll =
+      state.lateralAccel !== undefined
+        ? clamp(state.lateralAccel / HANDLING.maxLateralAccel, -1, 1) * 0.06
+        : state.steer * 0.065 * Math.min(1, speedRatio);
+    const targetPitch =
+      state.longitudinalAccel !== undefined
+        ? state.longitudinalAccel >= 0
+          ? clamp(state.longitudinalAccel / HANDLING.acceleration, 0, 1) * 0.028
+          : clamp(state.longitudinalAccel / HANDLING.braking, -1, 0) * 0.05
+        : state.nitroActive
+          ? 0.035
+          : state.brake > 0 && state.speed > 4
+            ? -0.05
+            : state.throttle > 0
+              ? 0.018
+              : 0;
     this.roll = approachExp(this.roll, targetRoll, dt, 0.09);
     this.pitch = approachExp(this.pitch, targetPitch, dt, 0.12);
-    this.yaw = approachExp(this.yaw, -state.steer * 0.055, dt, 0.1);
+    this.yaw = approachExp(this.yaw, 0, dt, 0.1);
     this.chassis.rotation.set(this.pitch, this.yaw, this.roll);
 
     if (this.wheels.length > 0) {
-      this.wheelRoll -= (state.speed / this.wheelRadius) * dt;
-      const steerAngle = -state.steer * this.wheelSteerAngle;
+      const handbrake = state.handbrake === true;
+      const rollDelta = (state.speed / this.wheelRadius) * dt;
+      this.wheelRoll -= rollDelta;
+      const steerAngle = -(state.steeringAngle ?? state.steer * this.wheelSteerAngle);
       for (const wheel of this.wheels) {
-        wheel.rotation.y = wheel.position.z < 0 ? steerAngle : 0;
-        wheel.rotation.x = this.wheelRoll;
+        const front = wheel.position.z < 0;
+        wheel.rotation.y = front ? steerAngle : 0;
+        if (front || !handbrake) {
+          wheel.rotation.x -= rollDelta;
+        }
       }
     }
   }

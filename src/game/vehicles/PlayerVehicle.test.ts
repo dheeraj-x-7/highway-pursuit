@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { BALANCE, SIM } from '../config/balance';
 import { PlayerVehicle } from './PlayerVehicle';
 
-const input = (overrides: Partial<{ steer: number; throttle: number; brake: number; nitro: boolean }> = {}) => ({
+const input = (
+  overrides: Partial<{ steer: number; throttle: number; brake: number; handbrake: boolean; nitro: boolean }> = {},
+) => ({
   steer: 0,
   throttle: 0,
   brake: 0,
+  handbrake: false,
   nitro: false,
   ...overrides,
 });
@@ -104,13 +107,14 @@ describe('PlayerVehicle barrier impacts', () => {
   it('uses its own cooldown instead of draining damage every step', () => {
     const player = new PlayerVehicle();
     player.reset();
-    player.body.reset(BALANCE.road.lateralLimit - 0.1, 0, 66);
+    player.body.reset(BALANCE.road.lateralLimit - 0.2, 0, 66);
+    player.body.heading = 0.3;
     const hits: number[] = [];
     for (let i = 0; i < 12; i++) {
       const result = player.step(SIM.FIXED_DT, input({ throttle: 1, steer: 1 }));
       if (result.barrierHit) hits.push(i);
     }
-    // 12 steps = 0.2 s, shorter than the 0.4 s barrier cooldown: only one impact.
+    // 12 steps = 0.2 s, shorter than the 0.8 s barrier cooldown: only one impact.
     expect(hits).toHaveLength(1);
     expect(player.damage).toBeGreaterThan(BALANCE.player.startDamage - BALANCE.damage.barrierMax);
   });

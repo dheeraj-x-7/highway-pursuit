@@ -9,9 +9,10 @@ interface HowToPlayProps {
 
 const KEYBOARD_CONTROLS: [string, string][] = [
   ['W / Up', 'Accelerate'],
-  ['S / Down', 'Brake'],
+  ['S / Down', 'Brake / reverse'],
   ['A D / Left Right', 'Steer'],
-  ['Shift / Space', 'Nitro'],
+  ['Shift', 'Nitro'],
+  ['Space', 'Handbrake / drift'],
   ['Esc / P', 'Pause'],
   ['Enter', 'Confirm'],
 ];
@@ -56,8 +57,8 @@ export default function HowToPlay({ bridge, onBack }: HowToPlayProps) {
             <div>
               <SectionLabel>Touch</SectionLabel>
               <p className="mt-2 text-sm leading-6 text-ui-muted">
-                Hold the steer buttons to change lane, BRAKE to slow down and NITRO to boost. The
-                car accelerates automatically.
+                Hold the steer buttons to steer, BRAKE to slow down, DRIFT for a handbrake slide
+                and NITRO to boost. The car accelerates automatically.
               </p>
             </div>
             <div>

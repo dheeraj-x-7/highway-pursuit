@@ -6,12 +6,14 @@ export interface AudioFrameParams {
   mode: 'menu' | 'countdown' | 'playing' | 'paused' | 'gameover';
   speedKmh: number;
   throttle: number;
-  steer: number;
   brake: number;
   nitroActive: boolean;
   edgeScrape: number;
   nearestPoliceDistance: number | null;
   nearestPoliceX: number;
+  /** Absolute sideways velocity in m/s, used for tyre screech. */
+  slip: number;
+  handbrake: boolean;
 }
 
 type AudioContextCtor = typeof AudioContext;
@@ -153,14 +155,21 @@ export class AudioEngine {
     }
     const speedRatio = clamp(params.speedKmh / 260, 0, 1);
     if (this.tyreGain) {
-      const steerAmount = Math.abs(params.steer);
+      const slip = Math.abs(params.slip);
+      const braking = params.brake > 0.5;
+      const sliding =
+        params.handbrake
+          ? params.speedKmh > AUDIO.tyre.minHandbrakeSpeedKmh
+          : slip > AUDIO.tyre.minSlipMs;
       const screech =
-        playing &&
-        params.speedKmh > AUDIO.tyre.minSpeedKmh &&
-        steerAmount > AUDIO.tyre.minSteer &&
-        params.brake < 0.5
-          ? clamp((steerAmount - AUDIO.tyre.minSteer) / (1 - AUDIO.tyre.minSteer), 0, 1) *
-            (0.4 + 0.6 * speedRatio)
+        playing && params.speedKmh > AUDIO.tyre.minSpeedKmh && sliding && !braking
+          ? clamp(
+              params.handbrake
+                ? 0.85
+                : (slip - AUDIO.tyre.minSlipMs) / (AUDIO.tyre.maxSlipMs - AUDIO.tyre.minSlipMs),
+              0,
+              1,
+            ) * (0.4 + 0.6 * speedRatio)
           : 0;
       this.tyreGain.gain.setTargetAtTime(AUDIO.tyre.gain * screech, now, ramp);
     }

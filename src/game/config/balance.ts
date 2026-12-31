@@ -10,6 +10,44 @@ export const SIM = {
 } as const;
 
 /**
+ * Central arcade handling configuration. Units are meters, seconds, radians and m/s.
+ * The physics in VehicleBody reads only these values, so handling can be tuned here.
+ */
+export const HANDLING = {
+  maxSpeed: 66.7,
+  nitroMaxSpeed: 83.3,
+  acceleration: 8.6,
+  nitroAcceleration: 14,
+  accelerationTaper: 10,
+  minAcceleration: 1.0,
+  overspeedDecel: 22,
+  braking: 18,
+  reverseAcceleration: 7.5,
+  reverseSpeed: 12,
+  coastRollingResistance: 0.4,
+  coastDrag: 0.0008,
+  wheelbase: 2.72,
+  maxSteerAngle: 0.55,
+  steerSpeedStartKmh: 25,
+  steerSpeedEndKmh: 190,
+  highSpeedSteerFactor: 0.26,
+  steeringResponse: 0.18,
+  steeringReturnResponse: 0.1,
+  steeringAngleResponse: 0.06,
+  lateralGrip: 10,
+  driftGrip: 2.2,
+  maxLateralAccel: 9,
+  driftLateralAccel: 5.5,
+  handbrakeYawBoost: 1.6,
+  yawResponse: 0.11,
+  handbrakeYawResponse: 0.08,
+  handbrakeDecel: 6,
+  minSteerSpeed: 0.6,
+  edgeScrubRate: 0.35,
+  edgeBounce: 0.6,
+} as const;
+
+/**
  * All gameplay numbers live here. Units are meters, seconds and m/s unless stated.
  * Display-only conversions (for example km/h) happen at the UI boundary.
  */
@@ -31,20 +69,9 @@ export const BALANCE = {
     width: 1.9,
     length: 4.5,
     startDamage: 100,
-    topSpeed: 66.7,
-    nitroTopSpeed: 83.3,
-    acceleration: 8.6,
-    nitroAcceleration: 14,
-    topSpeedTaper: 10,
-    minAcceleration: 1.0,
-    overspeedDecel: 22,
-    braking: 18,
-    coast: 4,
-    minCrawlSpeed: 2.8,
-    minSteerSpeedKmh: 10,
-    maxLateralSpeed: 9,
-    steerResponse: 0.18,
-    edgeScrubRate: 0.35,
+    // Cross-system speed references; the tunable driving values live in HANDLING.
+    topSpeed: HANDLING.maxSpeed,
+    nitroTopSpeed: HANDLING.nitroMaxSpeed,
   },
   nitro: {
     capacity: 100,

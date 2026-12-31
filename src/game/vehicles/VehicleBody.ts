@@ -1,12 +1,18 @@
 import type { InputState } from '../../shared/types';
-import { BALANCE } from '../config/balance';
-import { clamp, moveTowards, msToKmh } from '../core/math';
+import { BALANCE, HANDLING, SIM } from '../config/balance';
+import { clamp, moveTowards, wrapAngle } from '../core/math';
 
 export type EdgeSide = -1 | 0 | 1;
 
+function finite(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
 /**
  * Shared arcade motion math. Positions are in track space: `s` increases forward and
- * `x` is the lateral position in meters. Pure logic, no rendering, no allocation.
+ * `x` is the lateral position in meters. Player driving uses a lightweight 2D bicycle-style
+ * model with heading, world velocity, lateral grip, yaw inertia and a handbrake drift.
+ * Pure logic, no rendering, no allocation.
  */
 export class VehicleBody {
   readonly halfWidth: number;
@@ -14,9 +20,20 @@ export class VehicleBody {
 
   x = 0;
   s = 0;
+  /** Longitudinal speed along the heading (m/s, negative in reverse). */
   speed = 0;
-  steerAmount = 0;
+  /** Lateral speed along the vehicle's right axis (m/s, positive to the right). */
   lateralVelocity = 0;
+  /** Heading angle in radians: 0 is straight down the road, positive turns right. */
+  heading = 0;
+  angularVelocity = 0;
+  prevHeading = 0;
+  steerAmount = 0;
+  /** Actual front wheel angle in radians after speed-sensitive steering reduction. */
+  steeringAngle = 0;
+  /** Acceleration readings for visual body roll and pitch. */
+  longitudinalAccel = 0;
+  lateralAccel = 0;
   prevX = 0;
   prevS = 0;
 
@@ -29,8 +46,14 @@ export class VehicleBody {
     this.x = x;
     this.s = s;
     this.speed = speed;
-    this.steerAmount = 0;
     this.lateralVelocity = 0;
+    this.heading = 0;
+    this.angularVelocity = 0;
+    this.prevHeading = 0;
+    this.steerAmount = 0;
+    this.steeringAngle = 0;
+    this.longitudinalAccel = 0;
+    this.lateralAccel = 0;
     this.prevX = x;
     this.prevS = s;
   }
@@ -38,22 +61,72 @@ export class VehicleBody {
   capturePrevious(): void {
     this.prevX = this.x;
     this.prevS = this.s;
+    this.prevHeading = this.heading;
+  }
+
+  /** World velocity in track coordinates (x lateral, s forward). */
+  get worldVx(): number {
+    return this.speed * Math.sin(this.heading) + this.lateralVelocity * Math.cos(this.heading);
+  }
+
+  get worldVs(): number {
+    return this.speed * Math.cos(this.heading) - this.lateralVelocity * Math.sin(this.heading);
+  }
+
+  /** Speed of the center of mass in m/s (always >= 0). */
+  get groundSpeed(): number {
+    return Math.hypot(this.speed, this.lateralVelocity);
+  }
+
+  /** Track-direction speed used by near misses and closing-speed checks. */
+  get trackSpeed(): number {
+    return this.worldVs;
+  }
+
+  /** Signed slip angle between heading and velocity direction (radians). */
+  get slipAngle(): number {
+    return Math.atan2(this.lateralVelocity, Math.abs(this.speed) + 0.05);
+  }
+
+  /** Sets local speed and sideways speed from a world-space velocity. */
+  setWorldVelocity(vx: number, vs: number): void {
+    const sin = Math.sin(this.heading);
+    const cos = Math.cos(this.heading);
+    this.speed = vx * sin + vs * cos;
+    this.lateralVelocity = vx * cos - vs * sin;
+  }
+
+  /** Scales the whole velocity vector, used by collisions and barrier impacts. */
+  scaleVelocity(factor: number): void {
+    const f = clamp(finite(factor, 1), 0, 1);
+    this.speed *= f;
+    this.lateralVelocity *= f;
+  }
+
+  /** Adds an inward sideways velocity after a hard barrier hit, keeping forward motion. */
+  applyBarrierBounce(side: -1 | 1, bounceSpeed: number): void {
+    let vx = this.worldVx;
+    const vs = this.worldVs;
+    if (vx * side > 0) vx = 0;
+    vx -= side * Math.max(0, finite(bounceSpeed, 0));
+    this.setWorldVelocity(vx, vs);
   }
 
   /** Smooth steering toward a target in [-1, 1] with a response time in seconds. */
-  steer(dt: number, target: number, responseTime: number = BALANCE.player.steerResponse): void {
-    const clampedTarget = clamp(target, -1, 1);
+  steer(dt: number, target: number, responseTime: number = HANDLING.steeringResponse): void {
+    const clampedTarget = clamp(finite(target, 0), -1, 1);
+    const step = finite(dt, 0);
     if (responseTime <= 0) {
       this.steerAmount = clampedTarget;
       return;
     }
-    this.steerAmount = moveTowards(this.steerAmount, clampedTarget, dt / responseTime);
+    this.steerAmount = moveTowards(this.steerAmount, clampedTarget, step / responseTime);
   }
 
   /**
-   * One fixed-step of player-style driving: speed, steering, lateral limits, edge scrub
-   * and forward integration. Returns which road edge was hit, if any. Damage can lower
-   * acceleration and top speed through the optional factors (both 1 at full health).
+   * One fixed-step of player-style driving. Returns which road edge was hit, if any.
+   * Damage can lower acceleration and top speed through the optional factors (both 1 at
+   * full health).
    */
   driveStep(
     dt: number,
@@ -62,47 +135,124 @@ export class VehicleBody {
     accelFactor = 1,
     topSpeedFactor = 1,
   ): EdgeSide {
+    this.sanitize();
     this.capturePrevious();
-    const p = BALANCE.player;
-    const throttle = clamp(input.throttle, 0, 1);
-    const brake = clamp(input.brake, 0, 1);
-    const topSpeed = p.topSpeed * topSpeedFactor;
-    const nitroTopSpeed = p.nitroTopSpeed * topSpeedFactor;
-    const acceleration = p.acceleration * accelFactor;
-    const nitroAcceleration = p.nitroAcceleration * Math.min(1, accelFactor + 0.1);
 
-    if (brake > 0) {
-      if (this.speed > p.minCrawlSpeed) {
-        this.speed = Math.max(p.minCrawlSpeed, this.speed - p.braking * brake * dt);
+    const step = Number.isFinite(dt) ? clamp(dt, 0, SIM.MAX_FRAME_DELTA) : 0;
+    if (step <= 0) return 0;
+
+    const h = HANDLING;
+    const throttle = clamp(finite(input.throttle, 0), 0, 1);
+    const brake = clamp(finite(input.brake, 0), 0, 1);
+    const steerInput = clamp(finite(input.steer, 0), -1, 1);
+    const handbrake = input.handbrake === true;
+    const accelScale = clamp(finite(accelFactor, 1), 0, 1);
+    const topScale = clamp(finite(topSpeedFactor, 1), 0, 1);
+    const topSpeed = h.maxSpeed * topScale;
+    const nitroTopSpeed = h.nitroMaxSpeed * topScale;
+    const acceleration = h.acceleration * accelScale;
+    const nitroAcceleration = h.nitroAcceleration * Math.min(1, accelScale + 0.1);
+
+    // Steering input smoothing and speed-sensitive front wheel angle. Releasing the wheel
+    // returns to center faster than turning in, so the car settles promptly.
+    const steerResponse =
+      Math.abs(steerInput) < Math.abs(this.steerAmount)
+        ? h.steeringReturnResponse
+        : h.steeringResponse;
+    this.steer(step, steerInput, steerResponse);
+    const speedKmh = Math.abs(this.speed) * 3.6;
+    const speedT = smoothstep(h.steerSpeedStartKmh, h.steerSpeedEndKmh, speedKmh);
+    const steerLimit = h.maxSteerAngle * (1 + (h.highSpeedSteerFactor - 1) * speedT);
+    const targetAngle = this.steerAmount * steerLimit;
+    this.steeringAngle += (targetAngle - this.steeringAngle) * expApproach(step, h.steeringAngleResponse);
+
+    // Longitudinal speed update. Brake slows to zero, then reverses at low speed.
+    const startU = this.speed;
+    let newU = startU;
+    if (handbrake) {
+      newU = moveTowards(newU, 0, h.handbrakeDecel * step);
+    } else if (brake > 0 && throttle <= 0) {
+      if (newU > 0) {
+        newU = Math.max(0, newU - h.braking * brake * step);
+      } else {
+        newU = Math.max(-h.reverseSpeed, newU - h.reverseAcceleration * brake * step);
       }
+    } else if (brake > 0) {
+      newU = moveTowards(newU, 0, h.braking * brake * step);
     } else if (nitroActive) {
-      if (this.speed < nitroTopSpeed) {
-        this.speed = Math.min(
+      if (newU < 0) {
+        newU = Math.min(0, newU + h.braking * step);
+      } else if (newU < nitroTopSpeed) {
+        newU = Math.min(
           nitroTopSpeed,
-          this.speed + this.accelerationAt(nitroTopSpeed - this.speed, nitroAcceleration) * dt,
+          newU + this.accelerationAt(nitroTopSpeed - newU, nitroAcceleration) * step,
         );
-      } else if (this.speed > nitroTopSpeed) {
-        this.speed = Math.max(nitroTopSpeed, this.speed - p.overspeedDecel * dt);
+      } else if (newU > nitroTopSpeed) {
+        newU = Math.max(nitroTopSpeed, newU - h.overspeedDecel * step);
       }
     } else if (throttle > 0) {
-      if (this.speed < topSpeed) {
-        this.speed = Math.min(
+      if (newU < 0) {
+        newU = Math.min(0, newU + h.braking * throttle * step);
+      } else if (newU < topSpeed) {
+        newU = Math.min(
           topSpeed,
-          this.speed + this.accelerationAt(topSpeed - this.speed, acceleration) * throttle * dt,
+          newU + this.accelerationAt(topSpeed - newU, acceleration) * throttle * step,
         );
-      } else if (this.speed > topSpeed) {
-        this.speed = Math.max(topSpeed, this.speed - p.overspeedDecel * dt);
+      } else if (newU > topSpeed) {
+        newU = Math.max(topSpeed, newU - h.overspeedDecel * step);
       }
-    } else {
-      const decel = this.speed > topSpeed ? p.overspeedDecel : p.coast;
-      this.speed = Math.max(0, this.speed - decel * dt);
+    } else if (newU !== 0) {
+      const drag = h.coastRollingResistance + h.coastDrag * newU * newU;
+      newU = moveTowards(newU, 0, drag * step);
     }
+    if (!Number.isFinite(newU)) newU = 0;
+    const longitudinalAccel = (newU - startU) / step;
 
-    this.steer(dt, input.steer, p.steerResponse);
-    const canSteer = msToKmh(this.speed) >= p.minSteerSpeedKmh;
-    const speedRatio = canSteer ? clamp(this.speed / p.topSpeed, 0, 1) : 0;
-    this.lateralVelocity = this.steerAmount * p.maxLateralSpeed * speedRatio;
-    this.x += this.lateralVelocity * dt;
+    // Yaw response: kinematic bicycle rate, capped by available lateral grip (understeer).
+    // The handbrake lowers rear grip and raises the rotation cap so the tail steps out.
+    const absU = Math.abs(newU);
+    const yawSpeed = Math.max(absU, h.minSteerSpeed);
+    let kinematicYaw = 0;
+    if (absU >= h.minSteerSpeed) {
+      kinematicYaw = (newU / h.wheelbase) * Math.tan(this.steeringAngle);
+    }
+    const yawCapNormal = h.maxLateralAccel / yawSpeed;
+    const yawCap = handbrake ? yawCapNormal * h.handbrakeYawBoost : yawCapNormal;
+    const targetYaw = clamp(kinematicYaw, -yawCap, yawCap);
+    const yawTau = handbrake ? h.handbrakeYawResponse : h.yawResponse;
+    this.angularVelocity = clamp(
+      this.angularVelocity + (targetYaw - this.angularVelocity) * expApproach(step, yawTau),
+      -yawCap * 1.2,
+      yawCap * 1.2,
+    );
+
+    // Lateral grip force opposes sideways slip. Lower grip during handbrake allows a slide.
+    const grip = handbrake ? h.driftGrip : h.lateralGrip;
+    const lateralCap = handbrake ? h.driftLateralAccel : h.maxLateralAccel;
+    const lateralAccel = clamp(-grip * this.lateralVelocity, -lateralCap, lateralCap);
+
+    const sin = Math.sin(this.heading);
+    const cos = Math.cos(this.heading);
+    let vx = this.speed * sin + this.lateralVelocity * cos;
+    let vs = this.speed * cos - this.lateralVelocity * sin;
+
+    // Apply longitudinal force along the old heading and lateral grip along its right axis.
+    const deltaU = newU - startU;
+    vx += deltaU * sin + lateralAccel * cos * step;
+    vs += deltaU * cos - lateralAccel * sin * step;
+
+    this.heading = wrapAngle(this.heading + this.angularVelocity * step);
+    this.x += vx * step;
+    this.s += vs * step;
+
+    const newSin = Math.sin(this.heading);
+    const newCos = Math.cos(this.heading);
+    this.speed = vx * newSin + vs * newCos;
+    this.lateralVelocity = vx * newCos - vs * newSin;
+    if (!Number.isFinite(this.speed)) this.speed = 0;
+    if (!Number.isFinite(this.lateralVelocity)) this.lateralVelocity = 0;
+    this.longitudinalAccel = clamp(finite(longitudinalAccel, 0), -h.braking * 2, h.braking * 2);
+    this.lateralAccel = lateralAccel;
 
     const limit = BALANCE.road.lateralLimit;
     let edge: EdgeSide = 0;
@@ -114,18 +264,53 @@ export class VehicleBody {
       edge = -1;
     }
     if (edge !== 0) {
-      this.lateralVelocity = 0;
-      this.speed = Math.max(0, this.speed * (1 - p.edgeScrubRate * dt));
+      // Cancel outward velocity, apply a small inward bounce and scrub speed.
+      let wvx = this.worldVx;
+      let wvs = this.worldVs;
+      if (wvx * edge > 0) wvx = -edge * h.edgeBounce;
+      const scrub = Math.max(0, 1 - h.edgeScrubRate * step);
+      wvx *= scrub;
+      wvs *= scrub;
+      this.setWorldVelocity(wvx, wvs);
     }
 
-    this.s += this.speed * dt;
+    this.sanitize();
     return edge;
   }
 
   private accelerationAt(remaining: number, baseAcceleration: number): number {
-    const p = BALANCE.player;
+    const h = HANDLING;
     if (remaining <= 0) return 0;
-    if (remaining >= p.topSpeedTaper) return baseAcceleration;
-    return Math.max(p.minAcceleration, (baseAcceleration * remaining) / p.topSpeedTaper);
+    if (remaining >= h.accelerationTaper) return baseAcceleration;
+    return Math.max(h.minAcceleration, (baseAcceleration * remaining) / h.accelerationTaper);
   }
+
+  private sanitize(): void {
+    if (!Number.isFinite(this.x)) this.x = 0;
+    if (!Number.isFinite(this.s)) this.s = 0;
+    if (!Number.isFinite(this.speed)) this.speed = 0;
+    if (!Number.isFinite(this.lateralVelocity)) this.lateralVelocity = 0;
+    if (!Number.isFinite(this.heading)) this.heading = 0;
+    else this.heading = wrapAngle(this.heading);
+    if (!Number.isFinite(this.angularVelocity)) this.angularVelocity = 0;
+    if (!Number.isFinite(this.steerAmount)) this.steerAmount = 0;
+    else this.steerAmount = clamp(this.steerAmount, -1, 1);
+    if (!Number.isFinite(this.steeringAngle)) this.steeringAngle = 0;
+    if (!Number.isFinite(this.longitudinalAccel)) this.longitudinalAccel = 0;
+    if (!Number.isFinite(this.lateralAccel)) this.lateralAccel = 0;
+    if (!Number.isFinite(this.prevX)) this.prevX = this.x;
+    if (!Number.isFinite(this.prevS)) this.prevS = this.s;
+    if (!Number.isFinite(this.prevHeading)) this.prevHeading = this.heading;
+  }
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function expApproach(dt: number, timeConstant: number): number {
+  if (timeConstant <= 0) return 1;
+  return 1 - Math.exp(-dt / timeConstant);
 }

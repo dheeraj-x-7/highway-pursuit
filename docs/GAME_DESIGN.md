@@ -1,7 +1,7 @@
 # Highway Pursuit — Game Design Document
 
-Status: Phase 0 (Planning) — Approved design baseline for V1
-Last updated: 2026-12-28
+Status: Design baseline for V1; driving model updated in Phase 2
+Last updated: 2026-12-31
 
 This document describes what Highway Pursuit is, how V1 plays, and which rules drive the game.
 It agrees with `TECHNICAL_ARCHITECTURE.md`, `VISUAL_DESIGN.md`, `PERFORMANCE_PLAN.md` and
@@ -112,10 +112,11 @@ Minute-to-minute rhythm:
 | Action | Primary key | Alternate key |
 | --- | --- | --- |
 | Accelerate | `W` or `ArrowUp` | — |
-| Brake / reverse assist | `S` or `ArrowDown` | — |
+| Brake / reverse | `S` or `ArrowDown` | — |
 | Steer left | `A` or `ArrowLeft` | — |
 | Steer right | `D` or `ArrowRight` | — |
-| Nitro | `Shift` | `Space` |
+| Handbrake / drift | `Space` | — |
+| Nitro | `Shift` | — |
 | Pause / resume | `Escape` | `P` |
 | Confirm in menus | `Enter` | — |
 
@@ -136,6 +137,7 @@ a "Rotate your device" overlay.
 | Steering | Left thumb zone (two large buttons or a horizontal drag strip) | Hold left or right. Steering amount grows with hold time. |
 | Accelerate | Automatic | The car accelerates without input. Touch has no throttle button in V1. |
 | Brake | Right thumb, lower button | Hold to slow down. |
+| Handbrake / drift | Right thumb, Drift button | Hold with steering to start a drift. |
 | Nitro | Right thumb, upper button | Tap or hold to boost while nitro is available. |
 | Pause | Top-right corner icon | Opens the pause screen. |
 
@@ -178,34 +180,44 @@ The game does not save a run in progress. Closing the tab during a run loses tha
 
 The player car uses a custom arcade model, not a physics engine (see ADR-002).
 
-### 6.1 State
+### 6.1 State (Phase 2)
 
-- `speed` — forward speed in m/s (displayed in km/h).
-- `lateralPosition` — position across the road in meters (x = 0 is the center lane center).
-- `lateralVelocity` — sideways speed in m/s.
-- `steerAmount` — smoothed steering value from −1 to +1.
+- `x` — position across the road in meters (x = 0 is the center lane center).
+- `s` — track position along the highway in meters.
+- `heading` — vehicle heading in radians (0 points along the highway).
+- `speed` — forward speed in the vehicle frame (m/s).
+- `lateralVelocity` — sideways speed in the vehicle frame (m/s).
+- `angularVelocity` — yaw rate in radians per second.
+- `steeringAngle` — actual front wheel angle in radians.
 - `damage` — 0 to 100. 100 means undamaged. 0 ends the run.
 - `nitro` — 0 to 100.
 
-### 6.2 Movement rules
+### 6.2 Movement rules (Phase 2 arcade bicycle model)
 
-- **Accelerate:** speed rises toward the normal top speed. 0–100 km/h takes about 3.5 seconds.
-- **Coast:** with no throttle, speed falls slowly (engine braking and drag).
-- **Brake:** speed falls quickly. Below 10 km/h the car holds a low crawl; it does not reverse
-  in V1.
-- **Steer:** steering moves the car sideways. Sideways speed is scaled by forward speed, so the
-  car cannot slide sideways while stopped. Steering input is smoothed so taps produce a clean
-  lane change.
-- **Road limits:** the car is clamped to the drivable road edge (shoulder line). At the edge the
-  car scrubs speed and throws a spark particle effect. The edge does not deal damage in V1.
-- **Visual response:** body roll opposite to steering, pitch on acceleration and braking, wheel
-  spin tied to speed, and a small yaw toward the steering direction. These are visual only; they
-  do not change collision boxes.
+- **Accelerate:** progressive acceleration tapers toward top speed. Nitro raises top speed and
+  acceleration.
+- **Coast:** rolling resistance plus quadratic drag slow the car naturally.
+- **Brake / reverse:** braking is progressive. After the car stops, holding brake reverses up to
+  the reverse speed. Direction changes never happen in one step.
+- **Steer:** steering angle is reduced at high speed. Yaw follows `speed × tan(steerAngle) /
+  wheelbase`, capped by maximum lateral acceleration. This gives responsive low-speed turns,
+  larger high-speed radii and natural understeer when entering a corner too fast. Braking
+  before a tight corner restores turning ability.
+- **Grip and drift:** lateral grip resists sideways movement and keeps normal lane changes
+  stable. Holding handbrake lowers rear grip, boosts yaw and slows the car. Slip becomes
+  visible and recoverable; release handbrake and counter-steer to recover. Grip returns
+  smoothly and the car does not spin during normal driving.
+- **Road limits / barriers:** the car scrubs outward speed at the edge, bounces inward and
+  keeps the existing barrier damage, popups, sparks and camera shake.
+- **Collisions:** the player collider turns with heading. Closing speed uses world velocity.
+- **Visual response:** body root follows heading; roll, pitch and suspension follow real
+  acceleration; front wheels use the actual steering angle; wheel roll follows travel;
+  rear wheels lock under handbrake. The chase camera follows heading and travel direction.
 
-### 6.3 Key numbers (initial tuning targets)
+All tunable handling values live in `HANDLING` in `src/game/config/balance.ts`. Full values and
+measured behaviour are in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md).
 
-All tunable values live in one file, `src/game/config/balance.ts`, created in Phase 1. The
-numbers below are the starting values. Playtesting in Phase 3 and Phase 5 adjusts them.
+### 6.3 Key numbers
 
 | Parameter | Value |
 | --- | --- |
@@ -216,10 +228,15 @@ numbers below are the starting values. Playtesting in Phase 3 and Phase 5 adjust
 | Drivable lateral limit | ±4.6 m from center |
 | Normal top speed | 240 km/h (66.7 m/s) |
 | Nitro top speed | 300 km/h (83.3 m/s) |
-| Braking deceleration | about 18 m/s² |
-| Coast deceleration | about 4 m/s² |
-| Max sideways speed at top speed | about 9 m/s |
-| Steering response time | about 0.18 s to full steer |
+| Reverse speed | 43 km/h (12 m/s) |
+| Acceleration | 8.6 m/s² (nitro 14) |
+| Braking deceleration | 18 m/s² |
+| Handbrake deceleration | 6 m/s² |
+| Wheelbase | 2.72 m |
+| Max steering angle | 0.55 rad |
+| Steering reduction range | 25 km/h to 190 km/h, down to 0.26 factor |
+| Lateral grip | 10 normal, 2.2 handbrake |
+| Max lateral acceleration | 9 m/s² normal, 5.5 m/s² drift |
 | Start damage | 100 |
 
 ---
@@ -488,7 +505,7 @@ Audio uses the Web Audio API directly. Full architecture is in `TECHNICAL_ARCHIT
 | Near-miss whoosh | On a near miss | Short stereo pan based on the side of the pass |
 | Collision impacts | On contact | Metal and glass hit scaled by impact strength |
 | Police crash / takedown | On police disable | Crash plus short confirmation sting |
-| Tire screech / road edge scrape | On edge contact and hard steering at speed | Noise-based |
+| Tire screech / road edge scrape | On edge contact and real lateral slip or handbrake at speed | Noise-based |
 | UI click / hover | On buttons | Short and quiet |
 | Countdown beeps | During countdown | Three low beeps and one high "GO" |
 | Music | Menu and gameplay | Looping tracks on the music bus |

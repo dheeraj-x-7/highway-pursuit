@@ -46,7 +46,9 @@ export const AUDIO = {
     q: 1.6,
     gain: 0.085,
     minSpeedKmh: 70,
-    minSteer: 0.5,
+    minSlipMs: 2.2,
+    maxSlipMs: 6,
+    minHandbrakeSpeedKmh: 25,
   },
 
   wind: {

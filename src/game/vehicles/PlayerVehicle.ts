@@ -1,5 +1,5 @@
 import type { InputState } from '../../shared/types';
-import { BALANCE } from '../config/balance';
+import { BALANCE, HANDLING } from '../config/balance';
 import { clamp } from '../core/math';
 import { damageLevel, damagePerformance } from '../systems/damage';
 import { VehicleBody, type EdgeSide } from './VehicleBody';
@@ -60,7 +60,7 @@ export class PlayerVehicle {
   applyHit(damage: number, pushX: number, speedFactor: number): boolean {
     const limit = BALANCE.road.lateralLimit;
     this.body.x = clamp(this.body.x + pushX, -limit, limit);
-    this.body.speed = Math.max(0, this.body.speed * clamp(speedFactor, 0, 1));
+    this.body.scaleVelocity(clamp(speedFactor, 0, 1));
     if (this.mercyTimer > 0) return false;
     this.damage = Math.max(0, this.damage - Math.max(0, damage));
     this.mercyTimer = BALANCE.damage.mercyTime;
@@ -74,7 +74,7 @@ export class PlayerVehicle {
 
     const nitro = BALANCE.nitro;
     const wasActive = this.nitroActive;
-    const wantsNitro = input.nitro && input.brake <= 0;
+    const wantsNitro = input.nitro && input.brake <= 0 && !input.handbrake;
 
     if (this.nitroActive) {
       if (!wantsNitro || this.nitro <= 0) this.nitroActive = false;
@@ -106,14 +106,15 @@ export class PlayerVehicle {
     // speed still costs damage, speed and a bounce off the barrier.
     let barrierHit: BarrierHit | null = null;
     const d = BALANCE.damage;
+    const hitSpeed = body.groundSpeed;
     if (
       edgeSide !== 0 &&
       this.barrierCooldown <= 0 &&
       body.steerAmount * edgeSide >= d.barrierMinSteer &&
-      body.speed >= d.barrierMinSpeed
+      hitSpeed >= d.barrierMinSpeed
     ) {
       const speedRatio = clamp(
-        (body.speed - d.barrierMinSpeed) / (BALANCE.player.topSpeed - d.barrierMinSpeed),
+        (hitSpeed - d.barrierMinSpeed) / (HANDLING.maxSpeed - d.barrierMinSpeed),
         0,
         1,
       );
@@ -123,9 +124,9 @@ export class PlayerVehicle {
         d.barrierMin + (d.barrierMax - d.barrierMin) * speedRatio * (0.55 + 0.45 * steerRatio),
       );
       this.damage = Math.max(0, this.damage - damage);
-      body.speed = Math.max(0, body.speed * d.barrierSpeedLoss);
+      body.scaleVelocity(d.barrierSpeedLoss);
       body.x = edgeSide * (BALANCE.road.lateralLimit - d.barrierBounce);
-      body.lateralVelocity = -edgeSide * 2.2;
+      body.applyBarrierBounce(edgeSide, 2.2);
       this.barrierCooldown = d.barrierCooldown;
       barrierHit = {
         side: edgeSide,

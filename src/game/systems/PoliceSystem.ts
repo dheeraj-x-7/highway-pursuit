@@ -26,6 +26,8 @@ export interface PlayerView {
   s: number;
   x: number;
   speed: number;
+  /** Player heading in radians; positive = right. */
+  heading: number;
   nitroActive: boolean;
   halfW: number;
   halfL: number;

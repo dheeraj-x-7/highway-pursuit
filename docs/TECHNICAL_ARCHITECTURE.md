@@ -1,7 +1,10 @@
 # Highway Pursuit — Technical Architecture
 
-Status: Phase 0 (Planning) — Approved technical baseline for V1
-Last updated: 2026-12-28
+Status: Approved technical baseline for V1; driving update noted for Phase 2
+Last updated: 2026-12-31
+
+Phase 2 driving changes are summarized here in Sections 7, 8, 9, 12, 13, 17 and 20, and in
+full in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md).
 
 This document describes how Highway Pursuit is built: the layers, the modules, the game loop,
 the data flow and how modules talk to each other. It agrees with `GAME_DESIGN.md` (rules and
@@ -412,7 +415,8 @@ export interface InputState {
   steer: number;      // -1 (left) .. +1 (right)
   throttle: number;   // 0 .. 1
   brake: number;      // 0 .. 1
-  nitro: boolean;     // held
+  nitro: boolean;     // held (Shift)
+  handbrake: boolean; // held (Space)
 }
 ```
 
@@ -427,13 +431,13 @@ flowchart LR
 
 ### 7.2 Rules
 
-- Keyboard: `W/ArrowUp` throttle, `S/ArrowDown` brake, `A/ArrowLeft` and `D/ArrowRight`
-  steer, `ShiftLeft/ShiftRight/Space` nitro, `Escape/KeyP` pause edge. A `keydown` for pause
-  toggles pause once (not per step). All keys are cleared on `window.blur` and
-  `visibilitychange`.
+- Keyboard: `W/ArrowUp` throttle, `S/ArrowDown` brake and reverse, `A/ArrowLeft` and
+  `D/ArrowRight` steer, `Space` handbrake/drift, `ShiftLeft/ShiftRight` nitro, `Escape/KeyP`
+  pause edge. A `keydown` for pause toggles pause once (not per step). All keys are cleared
+  on `window.blur` and `visibilitychange`.
 - Touch: left steering zone produces steer `-1` or `+1` (with a short ramp of about 0.12 s
-  for smooth lane changes). Brake and nitro buttons are digital. Throttle is always 1 on
-  touch (auto-accelerate; see Section 17).
+  for smooth lane changes). Brake, Drift (handbrake) and nitro buttons are digital. Throttle
+  is always 1 on touch (auto-accelerate; see Section 17).
 - Steering smoothing happens in `PlayerVehicle`, not in the input sources. Sources report raw
   intent only.
 - No input is read in the UI layer. Touch buttons live in React but only because they are DOM
@@ -450,50 +454,68 @@ flowchart LR
 
 | Module | Responsibility |
 | --- | --- |
-| `vehicles/VehicleBody.ts` | Shared arcade motion math: speed, lateral position, lane limits, deceleration. Pure logic, unit-tested. |
-| `vehicles/PlayerVehicle.ts` | Player state: damage, nitro, mercy timer, combo-relevant flags. Applies `InputState` to a `VehicleBody`. Emits gameplay facts (nitro started, edge hit). |
-| `vehicles/VehicleVisual.ts` | Three.js group for a car: body mesh (placeholder or GLB), wheels, light materials, blob shadow. Visual-only animation: wheel spin, body roll, pitch, yaw. |
-| `vehicles/PlayerVehicle.ts` (visual hookup) | Owns the player `VehicleVisual` and places it at `(x, 0, 0)` with interpolation. |
+| `vehicles/VehicleBody.ts` | Shared 2D arcade bicycle model: heading, forward and lateral velocity, yaw rate, steering angle, grip, drift, reverse, drag, edge handling and finite-number guards. Pure logic, unit-tested. |
+| `vehicles/PlayerVehicle.ts` | Player state: damage, nitro, mercy timer, combo-relevant flags. Applies `InputState` (including handbrake) to a `VehicleBody`. Emits gameplay facts (nitro started, edge hit, barrier hit). |
+| `vehicles/VehicleVisual.ts` | Three.js group for procedural traffic and fallback cars. Body and wheel animation driven by physics outputs (speed, steering angle, handbrake, acceleration). |
+| `vehicles/PlayerConceptVisual.ts` | Player GLB visual: root follows heading; body roll, pitch, suspension and damage sag; front wheels steer by actual steering angle; wheels roll with travel; rear wheels lock under handbrake. |
+| `vehicles/PlayerVehicle.ts` (visual hookup) | Owns the player visual and places it at `(x, 0, 0)` with interpolation. |
 
-### 8.2 Arcade motion model (per fixed step)
+### 8.2 Arcade motion model (per fixed step, Phase 2)
+
+All values come from `HANDLING` in `config/balance.ts`.
 
 ```
-// Direction and intent
-throttle = input.throttle
-brake    = input.brake
-nitroActive = player.nitro >= MIN_NITRO && input.nitro && !nitroLocked
+// Longitudinal, along the car heading
+if nitroActive: accelerate toward HANDLING.nitroMaxSpeed; nitro -= drain * dt
+else if input.brake > 0:
+  if speed > 0: brake toward 0 at HANDLING.braking
+  else: accelerate reverse toward -HANDLING.reverseSpeed at HANDLING.reverseAcceleration
+else if input.throttle > 0: accelerate with taper toward maxSpeed
+else: apply rolling resistance + quadratic drag
+speed *= damage power factor when severe/critical damage applies
 
-// Longitudinal
-topSpeed = nitroActive ? BALANCE.nitroTopSpeed : BALANCE.topSpeed
-if nitroActive: accelerate toward topSpeed with nitroAccel; nitro -= drain * dt
-else if throttle > 0: accelerate toward topSpeed at accel that tapers near top speed
-else if brake > 0: decelerate at brakeDecel
-else: decelerate at coastDecel
-speed = clamp(speed, minCrawlSpeed, topSpeed)
+// Steering angle (front wheel, radians)
+speedFactor = lerp(1, highSpeedSteerFactor, clamp01((kmh - 25) / 165))
+steerTargetAngle = input.steer * maxSteerAngle * speedFactor
+steeringAngle = moveTowards(steeringAngle, steerTargetAngle, dt / steeringAngleResponse)
 
-// Lateral
-steerTarget = input.steer
-steerAmount = moveTowards(steerAmount, steerTarget, dt / steerResponseTime)
-maxLateral = maxLateralSpeed * clamp(speed / topSpeed, 0, 1)
-lateralVelocity = steerAmount * maxLateral
-lateralPosition += lateralVelocity * dt
-clamp lateralPosition to [-lateralLimit, +lateralLimit]; if clamped, apply edge scrub (speed loss) and emit "edgeScrape" fact
+// Yaw target from bicycle geometry, then lateral acceleration cap
+yawTarget = speed * tan(steeringAngle) / wheelbase
+latAccelLimit = handbrake ? driftLateralAccel : maxLateralAccel
+yawCap = latAccelLimit / max(abs(speed), 1)
+yawTarget = clamp(yawTarget, -yawCap, +yawCap) * (handbrake ? handbrakeYawBoost : 1)
+angularVelocity = moveTowards(angularVelocity, yawTarget, dt / yawResponse)
+heading += angularVelocity * dt
 
-// Track position
-s += speed * dt
+// Velocity in car frame and world
+latAccel = -lateralVelocity * (handbrake ? driftGrip : lateralGrip)   // tyre grip
+lateralVelocity += latAccel * dt
+worldVx = cos(heading) * lateralVelocity + sin(heading) * speed
+worldVs = cos(heading) * speed - sin(heading) * lateralVelocity
+x += worldVx * dt;  s += worldVs * dt
+
+// Road edge
+if x outside ±lateralLimit: clamp, cancel outward world velocity, scrub speed and bounce inward
 ```
 
 Details:
 
-- `speed / topSpeed` scaling means the car cannot slide sideways at low speed, and feels most
-  agile at high speed.
-- Nitro has a small activation lock (for example 0.25 s) after it empties, so holding the
-  nitro key at 0 does not stutter on and off.
-- Braking at low speed holds `minCrawlSpeed` (about 2.8 m/s). The player never reverses.
-- When damage hits 0, throttle is cut and the car coasts; the game enters slow-motion for
-  0.6 s before `gameover`.
-- Traffic and police reuse `VehicleBody` with simpler steering inputs (police) or fixed lane
-  and speed (traffic).
+- Low speed gives a tight turning radius; high speed reduces steering angle and caps yaw by
+  lateral acceleration. Too much speed for a corner therefore produces understeer; braking
+  restores grip and turning ability.
+- Normal lateral grip is high, so the car does not slide during ordinary lane changes.
+  Handbrake lowers grip and boosts yaw for a controllable drift; release restores grip for
+  recovery.
+- Nitro has a small activation lock (0.25 s) after it empties. Holding Space does not drain
+  nitro; only Shift does.
+- Braking reaches zero, then reverse engages. There is no instant stop or direction reversal.
+- `setWorldVelocity()` and `scaleVelocity()` update both local velocity components in world
+  space after collisions; the collision system uses these values for closing speed.
+- Non-finite state is sanitized to finite, bounded values.
+- When damage hits 0, throttle is cut and the car coasts; slow-motion runs for 0.6 s before
+  `gameover`.
+- Traffic and police reuse `VehicleBody` with simpler inputs (police lane-target steering) or
+  fixed lane and speed (traffic). `PlayerView` now also exposes `heading`.
 
 ---
 
@@ -506,8 +528,9 @@ Details:
 - Each `PoliceUnit` has a `PoliceState` (`spawning`, `pursuing`, `attacking`, `recovering`,
   `disabled`), a `VehicleBody`, health, lane target, timers and an `aggression` value
   (randomized 0.8–1.2 at spawn).
-- The player's track position and lane are readable through a small `PlayerView` interface
-  passed to the police system (no direct coupling to the React side).
+- The player's track position, lane and heading are readable through a small `PlayerView`
+  interface passed to the police system (no direct coupling to the React side). Police AI
+  behavior is unchanged; it still tracks the player lane and distance.
 
 ### 9.2 State machine
 
@@ -658,11 +681,11 @@ recycle(s_player):
 
 ### 12.1 Model
 
-All vehicles are axis-aligned in XZ except the player, who can optionally have a small yaw
-for visuals only. For gameplay, every vehicle has a **2D oriented box in the XZ plane**
-(center, half-width, half-length, yaw). For V1 the player's gameplay yaw is 0 (steering is
-lateral movement), so the player box is axis-aligned. The SAT code supports a general yaw
-angle for future use.
+Every vehicle has a **2D oriented box in the XZ plane** (center, half-width, half-length,
+yaw). Since Phase 2 the player collider uses the real vehicle heading (`yaw = -heading`), so
+collisions follow the actual car pose. Closing speed uses the player's world velocity
+(`worldVx`, `worldVs`) and the other vehicle's track velocity. Traffic and police boxes stay
+aligned with the highway.
 
 Broadphase: sort or compare track intervals `[s − length/2, s + length/2]` expanded by a
 margin (for example 0.5 m). Only pairs whose intervals overlap and whose lateral boxes are
@@ -722,9 +745,11 @@ library would add download size, CPU cost and tuning complexity with no gameplay
 
 | Behavior | Value (initial) |
 | --- | --- |
-| Position | Player anchor + (x offset 0.35 × player.x, height 2.4 m, behind 6.5 m) |
-| Look target | Anchor + (0.5 × player.x, 1.0 m, 12 m ahead) |
-| Follow smoothing | Exponential smoothing (different rates for lateral and vertical), time constant about 0.12 s |
+| Position | Player anchor rotated around the car by chase yaw, plus (x offset, height 2.4 m, behind 6.5 m) |
+| Chase yaw | Blend of heading and travel direction (`velocityYawBlend = 0.3`), smoothed with `yawTimeConstant = 0.16 s` |
+| Look target | Anchor ahead along chase yaw (x offset, 1.0 m, 12 m ahead) |
+| Follow smoothing | Exponential smoothing for lateral and vertical, time constant about 0.12 s; orbit offset uses `yawOrbitFactor = 1` |
+| Speed feedback | Restrained pull-back with speed (`speedPullBack = 0.45`) plus existing FOV |
 | Base FOV | 60° |
 | FOV at top speed | up to 72° (linear from 100 km/h to 240 km/h) |
 | FOV with nitro | up to 80°, smoothed with a 0.15 s attack and 0.4 s release |
@@ -907,7 +932,8 @@ export interface SaveDataV1 {
   shows touch controls and picks the Low default profile.
 - Touch controls (`TouchControls.tsx`) are DOM buttons in the HUD layer. They call a small
   `TouchInputController` created by the engine and passed to React through the bridge:
-  `setSteerLeft(bool)`, `setSteerRight(bool)`, `setBrake(bool)`, `setNitro(bool)`.
+  `setSteerLeft(bool)`, `setSteerRight(bool)`, `setBrake(bool)`, `setNitro(bool)`,
+  `setHandbrake(bool)` (the Drift button).
   (This is the one UI → engine input path; it writes to `TouchSource`, nothing else.)
 - Pointer Events only (`pointerdown`, `pointerup`, `pointercancel`, `pointerleave`), each
   button tracks the `pointerId` that pressed it, so steering while holding nitro with the
@@ -915,8 +941,8 @@ export interface SaveDataV1 {
 - Steering: two buttons left/right (hold). Steering is digital; `PlayerVehicle` smoothing
   makes it feel analog.
 - **V1 touch controls always auto-accelerate.** `TouchSource` reports `throttle = 1` at all
-  times. Brake, steering and nitro change the other inputs only. Touch has no throttle
-  button in V1, because a manual throttle would crowd the layout.
+  times. Brake, steering, Drift (handbrake) and nitro change the other inputs only. Touch
+  has no throttle button in V1, because a manual throttle would crowd the layout.
 - The Settings screen shows "Auto-accelerate" as a **disabled toggle with a note** ("Touch
   controls accelerate automatically in V1"). The `autoAccelerate` field stays in the save
   schema for a future manual-throttle option (V2). Desktop keyboard always uses manual
@@ -1053,6 +1079,12 @@ material mapping by mesh name, rotating wheels, light bar, door livery, `dispose
 
 Tests are written for logic that has clear inputs and outputs. Do not write tests for
 Three.js rendering or DOM layout in V1. No end-to-end browser test suite in V1.
+
+Phase 2: 16 test files, 113 tests. `DrivingPhysics.test.ts` adds 18 tests for acceleration
+and top speed, braking, reverse, steering at low/medium/high speed, turning radius versus
+speed, lateral grip and momentum, drift initiation and recovery, fixed-step stability,
+collisions/road boundaries, and non-finite guards. Vehicle and collision tests cover the new
+state, handbrake, rotated player collider and world-velocity closing speed.
 
 ---
 

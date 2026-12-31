@@ -200,7 +200,9 @@ export interface AmbientParams {
   dt: number;
   playerX: number;
   playerSpeed: number;
-  steer: number;
+  /** Absolute sideways velocity in m/s, used for drift tyre smoke. */
+  slip: number;
+  handbrake: boolean;
   /** 0..1 brake input, used for tyre smoke under hard braking. */
   brake: number;
   nitroActive: boolean;
@@ -409,9 +411,13 @@ export class ParticleSystem {
       }
     }
 
-    // Tire smoke from hard steering at high speed.
-    if (Math.abs(p.steer) > EFFECTS.tireSmokeMinSteer && p.playerSpeed > EFFECTS.tireSmokeMinSpeed) {
-      this.tireAcc += dt * EFFECTS.tireSmokeRate;
+    // Drift tyre smoke driven by real sideways slip and the handbrake, not steering input.
+    const sliding =
+      p.playerSpeed > EFFECTS.tireSmokeMinSpeed &&
+      (p.slip > EFFECTS.tireSmokeMinSlip || (p.handbrake && p.playerSpeed > EFFECTS.tireSmokeMinHandbrakeSpeed));
+    if (sliding) {
+      const slipRatio = Math.min(1, Math.max(p.slip / 6, p.handbrake ? 0.45 : 0));
+      this.tireAcc += dt * EFFECTS.tireSmokeRate * (0.5 + 0.5 * slipRatio);
       const c = this.colors.smoke;
       while (this.tireAcc >= 1) {
         this.tireAcc -= 1;

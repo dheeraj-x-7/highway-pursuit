@@ -102,8 +102,10 @@ export interface InputState {
   steer: number;
   /** 0 .. 1. */
   throttle: number;
-  /** 0 .. 1. */
+  /** 0 .. 1. Brakes to a stop, then reverses at low speed. */
   brake: number;
+  /** Handbrake key: lowers rear grip to start a drift. */
+  handbrake: boolean;
   nitro: boolean;
 }
 
@@ -111,6 +113,7 @@ export interface TouchInputController {
   setSteerLeft(active: boolean): void;
   setSteerRight(active: boolean): void;
   setBrake(active: boolean): void;
+  setHandbrake(active: boolean): void;
   setNitro(active: boolean): void;
   clearAll(): void;
 }

@@ -28,7 +28,7 @@ import {
 } from './config/timeOfDay';
 import { EventBus, type GameplayEvents } from './core/EventBus';
 import { GameLoop } from './core/GameLoop';
-import { approachExp, clamp, lerp, msToKmh } from './core/math';
+import { approachExp, clamp, lerp, lerpAngle, msToKmh } from './core/math';
 import { Rng, seedFromNow } from './core/Rng';
 import { AdaptiveResolution } from './render/AdaptiveResolution';
 import { createBlobShadowKit, type BlobShadowKit } from './render/BlobShadow';
@@ -105,6 +105,7 @@ export class GameEngine implements GameBridge {
     s: 0,
     x: 0,
     speed: 0,
+    heading: 0,
     nitroActive: false,
     halfW: BALANCE.player.width / 2,
     halfL: BALANCE.player.length / 2,
@@ -118,7 +119,13 @@ export class GameEngine implements GameBridge {
   private assetsSettled = false;
   private assetProgress = 0;
   private readonly input: InputManager;
-  private readonly currentInput: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
+  private readonly currentInput: InputState = {
+    steer: 0,
+    throttle: 0,
+    brake: 0,
+    handbrake: false,
+    nitro: false,
+  };
   private hudStepCounter = 0;
   private readonly adaptive: AdaptiveResolution;
   private readonly perfMonitor = new PerfMonitor();
@@ -438,6 +445,12 @@ export class GameEngine implements GameBridge {
       x: number;
       s: number;
       speed: number;
+      lateralVelocity: number;
+      heading: number;
+      angularVelocity: number;
+      slipAngle: number;
+      steerAngle: number;
+      handbrake: boolean;
       nitro: number;
       nitroActive: boolean;
       damage: number;
@@ -475,6 +488,12 @@ export class GameEngine implements GameBridge {
         x: this.player.body.x,
         s: this.player.body.s,
         speed: this.player.body.speed,
+        lateralVelocity: this.player.body.lateralVelocity,
+        heading: this.player.body.heading,
+        angularVelocity: this.player.body.angularVelocity,
+        slipAngle: this.player.body.slipAngle,
+        steerAngle: this.player.body.steeringAngle,
+        handbrake: this.currentInput.handbrake,
         nitro: this.player.nitro,
         nitroActive: this.player.nitroActive,
         damage: this.player.damage,
@@ -597,6 +616,7 @@ export class GameEngine implements GameBridge {
     this.currentInput.steer = 0;
     this.currentInput.throttle = 0;
     this.currentInput.brake = 0;
+    this.currentInput.handbrake = false;
     this.currentInput.nitro = false;
     this.audio.setPaused(true);
     this.publish({ phase: 'paused', hud: this.buildHud() });
@@ -633,12 +653,14 @@ export class GameEngine implements GameBridge {
       this.currentInput.steer = 0;
       this.currentInput.throttle = 0;
       this.currentInput.brake = 0;
+      this.currentInput.handbrake = false;
       this.currentInput.nitro = false;
     } else {
       const sampled = this.input.sample();
       this.currentInput.steer = sampled.steer;
       this.currentInput.throttle = sampled.throttle;
       this.currentInput.brake = sampled.brake;
+      this.currentInput.handbrake = sampled.handbrake;
       this.currentInput.nitro = sampled.nitro;
     }
 
@@ -667,7 +689,7 @@ export class GameEngine implements GameBridge {
       this.edgeHitFlash = Math.max(0, this.edgeHitFlash - simDt);
     }
     if (result.edgeSide !== 0) {
-      this.edgeScrapeStrength = clamp(body.speed / BALANCE.player.topSpeed, 0, 1);
+      this.edgeScrapeStrength = clamp(body.groundSpeed / BALANCE.player.topSpeed, 0, 1);
       this.eventBus.emit('edgeScrape', {
         side: result.edgeSide,
         strength: this.edgeScrapeStrength,
@@ -683,7 +705,9 @@ export class GameEngine implements GameBridge {
     this.traffic.step(simDt, body.s, targets.trafficTarget);
     this.playerView.s = body.s;
     this.playerView.x = body.x;
-    this.playerView.speed = body.speed;
+    // Police pacing uses forward speed; reverse must not make a pursuit target negative.
+    this.playerView.speed = Math.max(0, body.speed);
+    this.playerView.heading = body.heading;
     this.playerView.nitroActive = this.player.nitroActive;
     this.police.step(
       simDt,
@@ -699,7 +723,7 @@ export class GameEngine implements GameBridge {
         body.s,
         body.x,
         BALANCE.player.width / 2,
-        body.speed,
+        body.trackSpeed,
         this.handleNearMiss,
       );
     }
@@ -707,8 +731,9 @@ export class GameEngine implements GameBridge {
     this.particles.updateAmbient({
       dt: simDt,
       playerX: body.x,
-      playerSpeed: body.speed,
-      steer: this.currentInput.steer,
+      playerSpeed: body.groundSpeed,
+      slip: Math.abs(body.lateralVelocity),
+      handbrake: this.currentInput.handbrake,
       brake: this.currentInput.brake,
       nitroActive: this.player.nitroActive,
       edgeSide: result.edgeSide,
@@ -717,7 +742,7 @@ export class GameEngine implements GameBridge {
       police: this.police.views,
       reducedFlash: this.reducedFlash,
     });
-    this.particles.update(simDt, body.speed);
+    this.particles.update(simDt, body.trackSpeed);
     this.highway.update(body.s);
     this.hudStepCounter++;
     if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
@@ -803,7 +828,7 @@ export class GameEngine implements GameBridge {
   private buildHud(): HudSnapshot {
     const body = this.player.body;
     return {
-      speedKmh: Math.round(msToKmh(body.speed)),
+      speedKmh: Math.round(msToKmh(body.groundSpeed)),
       distanceM: body.s,
       score: Math.floor(this.score.score),
       combo: this.score.combo,
@@ -853,6 +878,7 @@ export class GameEngine implements GameBridge {
     this.currentInput.steer = 0;
     this.currentInput.throttle = 0;
     this.currentInput.brake = 0;
+    this.currentInput.handbrake = false;
     this.currentInput.nitro = false;
   }
 
@@ -895,32 +921,46 @@ export class GameEngine implements GameBridge {
     const phase = this.snapshot.phase;
     const reducedMotion = this.reducedMotionQuery.matches;
     const inRun = phase !== 'loading' && phase !== 'menu';
-    const interpolatedX = lerp(this.player.body.prevX, this.player.body.x, alpha);
+    const body = this.player.body;
+    const interpolatedX = lerp(body.prevX, body.x, alpha);
+    const interpolatedHeading = lerpAngle(body.prevHeading, body.heading, alpha);
 
     let cameraState: CameraState;
     if (inRun) {
       const active = phase === 'playing';
-      const visualSpeed = active ? this.player.body.speed : 0;
+      const visualSpeed = active ? body.speed : 0;
       this.gameOverBlend = approachExp(
         this.gameOverBlend,
         phase === 'gameover' ? 1 : 0,
         dtSec,
         0.25,
       );
-      this.playerVisual.update(dtSec, alpha, this.player.body.prevX, this.player.body.x, {
+      this.playerVisual.update(dtSec, alpha, body.prevX, body.x, {
         speed: visualSpeed,
         steer: active ? this.currentInput.steer : 0,
         throttle: active ? this.currentInput.throttle : 0,
         brake: active ? this.currentInput.brake : 0,
+        handbrake: active && this.currentInput.handbrake,
         nitroActive: active && this.player.nitroActive,
         damage: this.player.damage,
+        heading: interpolatedHeading,
+        steeringAngle: body.steeringAngle,
+        lateralVelocity: body.lateralVelocity,
+        lateralAccel: body.lateralAccel,
+        longitudinalAccel: body.longitudinalAccel,
       });
-      this.traffic.render(alpha, this.player.body.s);
-      this.police.render(alpha, this.player.body.s, dtSec);
+      this.traffic.render(alpha, body.s);
+      this.police.render(alpha, body.s, dtSec);
+      const velocityAngle =
+        body.speed > 1.5 && body.groundSpeed > 2
+          ? Math.atan2(body.worldVx, body.worldVs)
+          : interpolatedHeading;
       cameraState = {
         mode: phase === 'gameover' ? 'gameover' : 'chase',
         playerX: interpolatedX,
-        speed: visualSpeed,
+        heading: interpolatedHeading,
+        velocityAngle,
+        speed: active ? body.groundSpeed : 0,
         nitroActive: active && this.player.nitroActive,
         gameOverBlend: this.gameOverBlend,
         reducedMotion,
@@ -932,12 +972,17 @@ export class GameEngine implements GameBridge {
         steer: 0,
         throttle: 0,
         brake: 0,
+        handbrake: false,
         nitroActive: false,
         damage: 100,
+        heading: 0,
+        steeringAngle: 0,
       });
       cameraState = {
         mode: 'menu',
         playerX: 0,
+        heading: 0,
+        velocityAngle: 0,
         speed: 0,
         nitroActive: false,
         gameOverBlend: 0,
@@ -1157,13 +1202,14 @@ export class GameEngine implements GameBridge {
         phase === 'boot' || phase === 'loading'
           ? 'menu'
           : phase,
-      speedKmh: msToKmh(body.speed),
+      speedKmh: msToKmh(body.groundSpeed),
       throttle: this.currentInput.throttle,
       nitroActive: this.player.nitroActive,
       edgeScrape: this.edgeScrapeStrength,
       nearestPoliceDistance: nearestDistance,
       nearestPoliceX: nearestX,
-      steer: this.currentInput.steer,
+      slip: Math.abs(body.lateralVelocity),
+      handbrake: this.currentInput.handbrake,
       brake: this.currentInput.brake,
     });
   }

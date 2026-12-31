@@ -72,6 +72,8 @@ export class CollisionSystem {
     const b = player.body;
     this.playerCollider.x = b.x;
     this.playerCollider.s = b.s;
+    // CollisionRules uses yaw = -heading for the (x, s) track plane.
+    this.playerCollider.yaw = -b.heading;
     this.playerTraffic(player);
     this.playerPolice(player);
     this.policeTraffic();
@@ -103,7 +105,7 @@ export class CollisionSystem {
       const body = player.body;
       const closing = Math.max(
         0,
-        closingSpeed(body.lateralVelocity, body.speed, 0, tv.speed, hit.nx, hit.ns),
+        closingSpeed(body.worldVx, body.worldVs, 0, tv.speed, hit.nx, hit.ns),
       );
       const ratio = clamp(closing / d.closingSpeedForMax, 0, 1);
       const damage = d.trafficMin + (d.trafficMax - d.trafficMin) * ratio;
@@ -164,8 +166,8 @@ export class CollisionSystem {
       this.pPoliceFlags[pv.index] = 1;
 
       const closing = closingSpeed(
-        body.lateralVelocity,
-        body.speed,
+        body.worldVx,
+        body.worldVs,
         0,
         pv.speed,
         hit.nx,

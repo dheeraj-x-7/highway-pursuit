@@ -130,6 +130,17 @@ describe('CollisionSystem player vs traffic', () => {
     expect(events.filter((e) => e.name === 'collisionSparks')).toHaveLength(1);
   });
 
+  it('detects a collision with the rotated player box and applies world-velocity damage', () => {
+    const traffic = trafficView({ s: 4.6, speed: 20 });
+    const { player, collisions } = makeSystem([traffic], []);
+    player.body.reset(0, 0, 60);
+    player.body.heading = 0.25;
+    collisions.step(player);
+    expect(traffic.contacted).toBe(true);
+    expect(player.damage).toBeLessThan(BALANCE.player.startDamage);
+    expect(player.body.groundSpeed).toBeLessThan(60);
+  });
+
   it('does not damage again inside the mercy window and pushes the player sideways', () => {
     const traffic = trafficView({ s: 4.5, speed: 20 });
     const { player, collisions } = makeSystem([traffic], []);

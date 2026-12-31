@@ -88,6 +88,13 @@ export default function TouchControls({ bridge }: TouchControlsProps) {
       </div>
       <div className="flex items-end gap-3">
         <TouchButton
+          label="Drift"
+          className="h-[64px] w-[64px] text-[10px]"
+          onPress={(active) => bridge.getTouchController().setHandbrake(active)}
+        >
+          Drift
+        </TouchButton>
+        <TouchButton
           label="Brake"
           className="h-[76px] w-[76px] text-xs"
           onPress={(active) => bridge.getTouchController().setBrake(active)}

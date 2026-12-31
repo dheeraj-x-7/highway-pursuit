@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HANDLING } from '../config/balance';
 import { VISUAL } from '../config/visuals';
 import { approachExp, clamp, lerp } from '../core/math';
 import type { BlobShadowKit } from '../render/BlobShadow';
@@ -44,9 +45,12 @@ export class PlayerConceptVisual implements PlayerVisual {
   private readonly blobMesh: THREE.Mesh | null = null;
 
   private wheelRoll = 0;
+  private rearWheelRoll = 0;
   private pitch = 0;
   private roll = 0;
   private yaw = 0;
+  private suspension = 0;
+  private damageOffset = 0;
   private nightFactor = 0;
   private damageLevelValue = 0;
   private brakeGlow = 0;
@@ -298,11 +302,15 @@ export class PlayerConceptVisual implements PlayerVisual {
 
   reset(): void {
     this.wheelRoll = 0;
+    this.rearWheelRoll = 0;
     this.pitch = 0;
     this.roll = 0;
     this.yaw = 0;
+    this.suspension = 0;
+    this.damageOffset = 0;
     this.currentX = 0;
     this.root.position.set(0, 0, 0);
+    this.root.rotation.set(0, 0, 0);
     this.chassis.rotation.set(0, 0, 0);
     this.chassis.position.set(0, 0, 0);
     for (const wheel of this.wheels) wheel.node.rotation.set(0, 0, 0);
@@ -320,29 +328,52 @@ export class PlayerConceptVisual implements PlayerVisual {
     this.currentX = lerp(previousX, x, alpha);
     this.root.position.x = this.currentX;
     this.root.position.z = 0;
+    // The actual heading rotates the whole car; steering no longer fakes a yaw angle.
+    this.root.rotation.y = -(state.heading ?? 0);
 
-    const speedRatio = clamp(state.speed / 66.7, 0, 1.2);
-    const targetRoll = state.steer * 0.06 * Math.min(1, speedRatio);
-    const targetPitch = state.nitroActive
-      ? 0.032
-      : state.brake > 0 && state.speed > 4
-        ? -0.045
-        : state.throttle > 0
-          ? 0.016
-          : 0;
+    const lateralAccel = state.lateralAccel ?? 0;
+    const lateralT = clamp(lateralAccel / HANDLING.maxLateralAccel, -1, 1);
+    const longitudinalAccel = state.longitudinalAccel;
+    const targetRoll = lateralT * 0.055;
+    const targetPitch =
+      longitudinalAccel !== undefined
+        ? longitudinalAccel >= 0
+          ? clamp(longitudinalAccel / HANDLING.acceleration, 0, 1) * 0.026
+          : clamp(longitudinalAccel / HANDLING.braking, -1, 0) * 0.045
+        : state.nitroActive
+          ? 0.032
+          : state.brake > 0 && state.speed > 4
+            ? -0.045
+            : state.throttle > 0
+              ? 0.016
+              : 0;
     this.roll = approachExp(this.roll, targetRoll, dt, 0.09);
     this.pitch = approachExp(this.pitch, targetPitch, dt, 0.12);
-    this.yaw = approachExp(this.yaw, -state.steer * 0.05, dt, 0.1);
+    this.yaw = approachExp(this.yaw, 0, dt, 0.1);
     this.chassis.rotation.set(this.pitch, this.yaw, this.roll);
 
-    this.wheelRoll -= (state.speed / WHEEL_RADIUS) * dt;
-    const steerAngle = -state.steer * WHEEL_STEER_ANGLE;
+    // Suspension: a small squat/dive response that rebounds smoothly. The GLB wheels live
+    // inside the chassis, so the offset stays tiny to keep tyre contact on the road.
+    const suspensionTarget = -(
+      Math.abs(lateralT) * 0.008 +
+      clamp(Math.abs(longitudinalAccel ?? 0) / HANDLING.braking, 0, 1) * 0.006
+    );
+    this.suspension = approachExp(this.suspension, suspensionTarget, dt, 0.1);
+    this.chassis.position.y = this.damageOffset + this.suspension;
+
+    const handbrake = state.handbrake === true;
+    const rollDelta = (state.speed / WHEEL_RADIUS) * dt;
+    this.wheelRoll -= rollDelta;
+    if (!handbrake) this.rearWheelRoll -= rollDelta;
+    const steerAngle = -(state.steeringAngle ?? state.steer * WHEEL_STEER_ANGLE);
     for (const wheel of this.wheels) {
       wheel.node.rotation.y = wheel.front ? steerAngle : 0;
-      wheel.node.rotation.x = this.wheelRoll;
+      // The handbrake locks the rear wheels while the fronts keep rolling.
+      wheel.node.rotation.x = wheel.front ? this.wheelRoll : this.rearWheelRoll;
     }
 
-    const braking = state.brake > 0 && state.speed > 1;
+    const braking =
+      (state.brake > 0 && state.speed > 1) || (handbrake && Math.abs(state.speed) > 1);
     this.brakeGlow += ((braking ? 1 : 0) - this.brakeGlow) * Math.min(1, dt * 14);
     if (state.damage !== undefined) {
       const level = damageLevel(state.damage);
@@ -425,7 +456,8 @@ export class PlayerConceptVisual implements PlayerVisual {
     for (const decal of this.scuffDecals) decal.mesh.visible = level >= decal.threshold;
     for (const decal of this.dentDecals) decal.mesh.visible = level >= decal.threshold;
     this.crackDecal.mesh.visible = level >= 3;
-    this.chassis.position.y = level >= 4 ? -0.03 : level >= 3 ? -0.016 : 0;
+    this.damageOffset = level >= 4 ? -0.03 : level >= 3 ? -0.016 : 0;
+    this.chassis.position.y = this.damageOffset + this.suspension;
     this.applyLamps();
   }
 

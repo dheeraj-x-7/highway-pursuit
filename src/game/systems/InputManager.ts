@@ -16,7 +16,13 @@ export class InputManager {
   private readonly keyboard: KeyboardSource;
   private readonly touchSource = new TouchSource();
   private readonly isTouchDevice: boolean;
-  private readonly state: InputState = { steer: 0, throttle: 0, brake: 0, nitro: false };
+  private readonly state: InputState = {
+    steer: 0,
+    throttle: 0,
+    brake: 0,
+    handbrake: false,
+    nitro: false,
+  };
   private readonly controller: TouchInputController;
   private attached = false;
 
@@ -30,6 +36,7 @@ export class InputManager {
       setSteerLeft: (active) => this.touchSource.setSteerLeft(active),
       setSteerRight: (active) => this.touchSource.setSteerRight(active),
       setBrake: (active) => this.touchSource.setBrake(active),
+      setHandbrake: (active) => this.touchSource.setHandbrake(active),
       setNitro: (active) => this.touchSource.setNitro(active),
       clearAll: () => this.touchSource.clearAll(),
     };
@@ -64,10 +71,11 @@ export class InputManager {
     // Touch devices always accelerate in V1 (ADR-014).
     this.state.throttle = this.isTouchDevice ? 1 : keyboardThrottle ? 1 : 0;
     this.state.brake = brakeKey || this.touchSource.brake ? 1 : 0;
+    this.state.handbrake = this.keyboard.isDown('Space') || this.touchSource.handbrake;
+    // Shift is nitro; Space is the handbrake.
     this.state.nitro =
       this.keyboard.isDown('ShiftLeft') ||
       this.keyboard.isDown('ShiftRight') ||
-      this.keyboard.isDown('Space') ||
       this.touchSource.nitro;
     return this.state;
   }

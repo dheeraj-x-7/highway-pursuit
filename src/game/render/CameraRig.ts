@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import { CAMERA } from '../config/graphicsProfiles';
-import { approachExp, clamp, lerp, msToKmh } from '../core/math';
+import { approachExp, clamp, lerp, lerpAngle, msToKmh } from '../core/math';
 
 export type CameraMode = 'menu' | 'chase' | 'gameover';
 
 export interface CameraState {
   mode: CameraMode;
   playerX: number;
+  /** Vehicle heading in radians; positive turns right. */
+  heading: number;
+  /** Direction of travel in radians, blended with heading so the camera follows the slide. */
+  velocityAngle: number;
   speed: number;
   nitroActive: boolean;
   gameOverBlend: number;
@@ -22,6 +26,7 @@ export class CameraRig {
   private shakeDuration = 0;
   private shakeStrength = 0;
   private chaseInitialized = false;
+  private chaseYaw = 0;
   private readonly lookTarget = new THREE.Vector3();
 
   constructor(aspect: number) {
@@ -90,37 +95,55 @@ export class CameraRig {
   }
 
   private updateChase(dt: number, state: CameraState): void {
-    const desiredX = state.playerX * CAMERA.positionLateralFollow;
+    // Camera yaw blends the car heading with its travel direction. In a drift this keeps the
+    // road ahead readable while the car visibly points into the slide.
+    const targetYaw = lerpAngle(state.heading, state.velocityAngle, CAMERA.velocityYawBlend);
+    const speedT = clamp(
+      (msToKmh(state.speed) - CAMERA.fovSpeedStartKmh) /
+        (CAMERA.fovSpeedEndKmh - CAMERA.fovSpeedStartKmh),
+      0,
+      1,
+    );
+    const back = CAMERA.positionBack + speedT * CAMERA.speedPullBack + state.gameOverBlend * CAMERA.gameOverPullBack;
     const desiredY = CAMERA.positionHeight;
-    const desiredZ = CAMERA.positionBack + state.gameOverBlend * CAMERA.gameOverPullBack;
-    const lookX = state.playerX * CAMERA.lookLateralFollow;
     const lookY = CAMERA.lookHeight;
-    const lookZ = -CAMERA.lookAhead;
 
     if (!this.chaseInitialized) {
       this.chaseInitialized = true;
-      this.camera.position.set(desiredX, Math.max(desiredY, 2.2), desiredZ + 0.8);
-      this.lookTarget.set(lookX, lookY, lookZ);
+      this.chaseYaw = targetYaw;
+      const yawForward = Math.sin(this.chaseYaw) * CAMERA.yawOrbitFactor;
+      const yawBack = Math.cos(this.chaseYaw) * CAMERA.yawOrbitFactor;
+      this.camera.position.set(
+        state.playerX * CAMERA.positionLateralFollow - yawForward * back,
+        Math.max(desiredY, 2.2),
+        yawBack * back + 0.8,
+      );
+      this.lookTarget.set(
+        state.playerX * CAMERA.lookLateralFollow + Math.sin(this.chaseYaw) * CAMERA.lookAhead,
+        lookY,
+        -Math.cos(this.chaseYaw) * CAMERA.lookAhead,
+      );
     } else {
-      this.camera.position.x = approachExp(this.camera.position.x, desiredX, dt, CAMERA.followTimeConstant);
+      this.chaseYaw = lerpAngle(this.chaseYaw, targetYaw, 1 - Math.exp(-dt / CAMERA.yawTimeConstant));
+      const yawForward = Math.sin(this.chaseYaw) * CAMERA.yawOrbitFactor;
+      const yawBack = Math.cos(this.chaseYaw) * CAMERA.yawOrbitFactor;
+      const targetX = state.playerX * CAMERA.positionLateralFollow - yawForward * back;
+      const targetZ = yawBack * back;
+      const targetLookX = state.playerX * CAMERA.lookLateralFollow + Math.sin(this.chaseYaw) * CAMERA.lookAhead;
+      const targetLookZ = -Math.cos(this.chaseYaw) * CAMERA.lookAhead;
+      this.camera.position.x = approachExp(this.camera.position.x, targetX, dt, CAMERA.followTimeConstant);
       this.camera.position.y = approachExp(
         this.camera.position.y,
         desiredY + state.gameOverBlend * CAMERA.gameOverHeight,
         dt,
         CAMERA.followTimeConstant,
       );
-      this.camera.position.z = approachExp(this.camera.position.z, desiredZ, dt, CAMERA.followTimeConstant);
-      this.lookTarget.x = approachExp(this.lookTarget.x, lookX, dt, CAMERA.followTimeConstant);
+      this.camera.position.z = approachExp(this.camera.position.z, targetZ, dt, CAMERA.followTimeConstant);
+      this.lookTarget.x = approachExp(this.lookTarget.x, targetLookX, dt, CAMERA.followTimeConstant);
       this.lookTarget.y = approachExp(this.lookTarget.y, lookY, dt, CAMERA.followTimeConstant);
-      this.lookTarget.z = approachExp(this.lookTarget.z, lookZ, dt, CAMERA.followTimeConstant);
+      this.lookTarget.z = approachExp(this.lookTarget.z, targetLookZ, dt, CAMERA.followTimeConstant);
     }
 
-    const kmh = msToKmh(state.speed);
-    const speedT = clamp(
-      (kmh - CAMERA.fovSpeedStartKmh) / (CAMERA.fovSpeedEndKmh - CAMERA.fovSpeedStartKmh),
-      0,
-      1,
-    );
     const speedFov = lerp(CAMERA.baseFov, CAMERA.maxFovAtSpeed, speedT);
     const targetFov = state.nitroActive && state.mode === 'chase' ? CAMERA.nitroMaxFov : speedFov;
     const tau =

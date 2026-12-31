@@ -36,3 +36,17 @@ export function kmhToMs(kmh: number): number {
 export function msToKmh(ms: number): number {
   return ms * 3.6;
 }
+
+/** Wraps an angle in radians to the range [-PI, PI]. */
+export function wrapAngle(angle: number): number {
+  const twoPi = Math.PI * 2;
+  let wrapped = (angle + Math.PI) % twoPi;
+  if (wrapped < 0) wrapped += twoPi;
+  return wrapped - Math.PI;
+}
+
+/** Shortest-path interpolation between two angles in radians. */
+export function lerpAngle(a: number, b: number, t: number): number {
+  const delta = wrapAngle(b - a);
+  return a + delta * t;
+}

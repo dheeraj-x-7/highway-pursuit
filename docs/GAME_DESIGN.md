@@ -292,6 +292,23 @@ Collision response (Phase 2.1):
 - Impact feedback scales with closing speed: sparks (4–16 particles), camera shake and a
   short directional camera punch, plus the crash sound. Light touches stay quiet.
 
+Visible damage (Phase 2.2):
+
+- Qualifying collisions deform the painted body mesh locally at the contact point, along the
+  impact direction. The dent has a smooth central indentation and a subtle raised rim; the
+  rest of the body keeps its proportions. The deformation is real geometry, not a decal.
+- Dent size and depth scale with collision strength: a low-speed touch makes a small dent
+  (for example about 3 cm), a medium hit a clear dent (about 8 cm), and a strong hit a larger,
+  deeper dent (about 13–14 cm). Hits below strength 0.18 do not deform the body.
+- Windows, wheels, lights, mirrors, police light bars and chassis are never deformed. Player
+  and police cars both show damage, including the police door panels. Small paint scratch
+  and scuff overlays appear only on stronger impacts (strength 0.45 or more) and support the
+  geometry dent.
+- Dents accumulate through the run and never erase earlier dents. Per-vertex offset is
+  bounded at 0.17 m so repeated hits stay stable. A fresh run restores the original body
+  geometry and clears all dents and scratches. Broken glass, detached parts and destruction
+  are not part of this phase.
+
 Rules to keep collisions fair:
 
 - After any collision, the player gets 0.6 s of "mercy time" with no new damage. This prevents

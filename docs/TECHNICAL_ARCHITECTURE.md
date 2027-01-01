@@ -1,11 +1,12 @@
 # Highway Pursuit — Technical Architecture
 
-Status: Approved technical baseline for V1; driving update noted for Phase 2, collision and performance update for Phase 2.1
+Status: Approved technical baseline for V1; driving update noted for Phase 2, collision and performance update for Phase 2.1, visual dent update for Phase 2.2
 Last updated: 2027-01-01
 
 Phase 2 driving changes are summarized here in Sections 7, 8, 9, 12, 13, 17 and 20, and in
 full in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md). Phase 2.1 collision response,
-collision feedback and profiling changes are in Sections 12, 13 and 20.
+collision feedback and profiling changes are in Sections 12, 13 and 20. Phase 2.2 visible dent
+deformation is in Sections 8.1, 12.5, 20, 22 and 23.
 
 This document describes how Highway Pursuit is built: the layers, the modules, the game loop,
 the data flow and how modules talk to each other. It agrees with `GAME_DESIGN.md` (rules and
@@ -458,7 +459,10 @@ flowchart LR
 | `vehicles/VehicleBody.ts` | Shared 2D arcade bicycle model: heading, forward and lateral velocity, yaw rate, steering angle, grip, drift, reverse, drag, edge handling and finite-number guards. Pure logic, unit-tested. |
 | `vehicles/PlayerVehicle.ts` | Player state: damage, nitro, mercy timer, combo-relevant flags. Applies `InputState` (including handbrake) to a `VehicleBody`. Emits gameplay facts (nitro started, edge hit, barrier hit). |
 | `vehicles/VehicleVisual.ts` | Three.js group for procedural traffic and fallback cars. Body and wheel animation driven by physics outputs (speed, steering angle, handbrake, acceleration). |
-| `vehicles/PlayerConceptVisual.ts` | Player GLB visual: root follows heading; body roll, pitch, suspension and damage sag; front wheels steer by actual steering angle; wheels roll with travel; rear wheels lock under handbrake. |
+| `vehicles/PlayerConceptVisual.ts` | Player GLB visual: root follows heading; body roll, pitch, suspension and damage sag; front wheels steer by actual steering angle; wheels roll with travel; rear wheels lock under handbrake. Owns the deformable `Body_paint` surface and scratches; applies dents and resets damage. |
+| `vehicles/VehicleDent.ts` | Per-instance localized body deformation: clones body geometry, keeps original positions/normals and vertex offsets, applies Gaussian-rim dents along the contact normal, recomputes normals only around moved vertices, bounds offsets, and resets exactly. Also owns the track-to-local/contact helpers. |
+| `vehicles/VehicleScars.ts` | Pooled scratch/scuff decals placed at the deepest dent vertex on strong impacts; reset and dispose with the car. |
+| `vehicles/PoliceInterceptorVisual.ts` | Police GLB visual and pooled-unit damage state. Wraps the cloned `Body` mesh in `VehicleDent`; subdivided door livery panels are secondary dent surfaces in chassis space. |
 | `vehicles/PlayerVehicle.ts` (visual hookup) | Owns the player visual and places it at `(x, 0, 0)` with interpolation. |
 
 ### 8.2 Arcade motion model (per fixed step, Phase 2)
@@ -774,6 +778,39 @@ library would add download size, CPU cost and tuning complexity with no gameplay
   by day, and the road lamp pools stay visible at zero opacity. A changed light count makes
   Three.js recompile every material, which caused a 1.4 s frame stall at dusk in dynamic
   mode; with a fixed light count the same run holds 60 FPS with an 18 ms worst frame.
+
+### 12.5 Visible body dents and scratches (Phase 2.2)
+
+- **Surfaces:** the player GLB deforms only `Body_paint`; the police GLB deforms only `Body`
+  plus its subdivided door livery panels (added with `VehicleDent.addSurface`). Each visual
+  clones source geometry into a `VehicleDent`; source GLB resource geometry is never
+  modified, so instances cannot share damage. Glass, wheels, lamps, mirrors, trim, light bars
+  and chassis are untouched.
+- **Event:** `CollisionSystem` emits `vehicleDent` from existing SAT results for
+  player–traffic, player–police (both cars) and police–traffic contacts. `GameEngine` emits
+  barrier dents. The event carries `target`, pool `index`, model-space contact `x,y,z`, inward
+  unit normal and collision `strength`.
+- **Contact math:** the outward lateral/forward contact direction is converted from track
+  space to model space (`trackToLocal`: `+X` right, `-Z` front), scaled to the vehicle body
+  box boundary for the contact point, and the dent pushes inward. A fixed contact height
+  keeps dents on the body panels.
+- **Profile (`BALANCE.dent`):** strength below 0.18 is ignored. `t` is strength remapped from
+  `[minStrength, 1]` to `[0, 1]`; depth = `0.018 + 0.127*t^1.15` m and radius =
+  `0.34 + 0.48*t^0.85` m. Vertices inside the radius move along the normal by
+  `depth * ((1-q²)² - 0.55*exp(-((q-0.68)/0.12)²)*(1-q²))` with vertical scale 0.62, giving
+  a central indentation and subtle raised rim. Offsets from the original body are clamped
+  to 0.17 m, so dents accumulate and remain bounded and finite.
+- **Scratches:** `VehicleScars` shows a pooled 5-plane scratch/scuff card at the deepest dent
+  vertex only when strength ≥ 0.45, using a transparent procedural line texture. Geometry
+  deformation is the main visual; scratches are supporting detail.
+- **Cost:** no per-frame work. On impact, the vertex loop is O(body vertices); normals are
+  recomputed only for triangles touching moved vertices using CSR vertex→triangle adjacency
+  built once per surface; `geometry.boundingBox`/`boundingSphere` are inflated once at
+  construction and stay valid, so no full-mesh normal or bounds rebuild runs per hit. Mesh
+  buffers, materials and shaders are not recreated. Browser-measured dent cost averaged
+  1.53 ms (max 4 ms) per dent, and repeated collisions held 60 FPS (worst frame 17.1 ms).
+- **Reset:** `reset()` restores original positions and normals, clears offsets and records,
+  and hides scratch decals; called by each visual's `reset()` on a fresh run.
 
 ---
 
@@ -1130,6 +1167,14 @@ velocity and momentum transfer, heading response, police movement/recovery instr
 persistent-overlap prevention, mid-step swept detection, non-finite guards, repeated-contact
 stability and damage bounds, and barrier/traffic regression checks.
 
+Phase 2.2: 18 test files, 141 tests. `VehicleDent.test.ts` loads the real player and police
+GLBs and adds 14 tests that inspect actual vertex positions, normals, bounds and dent records:
+qualifying dent, dent near the contact point, depth/radius increase with strength, direction-
+aligned location, accumulation, previous dents retained, exact fresh-run reset, protected
+parts untouched, shared source geometry unmodified, no damage sharing between instances,
+valid bounded geometry after repeated hits, no NaN/infinite vertices, weak-hit limits, and
+collision-normal-to-local dent event generation.
+
 ---
 
 ## 21. Build and Deployment Architecture
@@ -1173,6 +1218,7 @@ stability and damage bounds, and barrier/traffic regression checks.
 | `src/game/vehicles/VehicleBody.ts` | Arcade motion math | Player, Traffic, Police |
 | `src/game/vehicles/PlayerVehicle.ts` | Player state and rules | InputManager, Collision, Score |
 | `src/game/vehicles/VehicleVisual.ts`, `VehicleFactory.ts` | Visual car instances, placeholder or GLB, animations | pools, renderer |
+| `src/game/vehicles/VehicleDent.ts`, `VehicleScars.ts` | Per-instance body vertex deformation, contact-local helpers, pooled scratch detail and exact reset | PlayerConceptVisual, PoliceInterceptorVisual, CollisionSystem, GameEngine |
 | `src/game/systems/TrafficSystem.ts` | Traffic pool, spawning rules, movement | Highway, Director, Collision |
 | `src/game/systems/PoliceSystem.ts`, `PoliceUnit.ts` | Police pool, AI state machine, spawning | Player, Traffic, Director, Collision |
 | `src/game/systems/CollisionSystem.ts` | Broadphase, SAT, resolution rules, contact events | Player, Traffic, Police, Score |
@@ -1204,3 +1250,4 @@ Communication rules:
 | Touch steering: two buttons vs drag strip | Default two buttons; test feel in Phase 8; the `TouchSource` interface hides the choice | Phase 8 |
 | Music delivery format (OGG vs WebM/Opus vs MP3) | Safari support matters; pick after testing | Phase 6/7 |
 | Whether `renderer.compile` should include the player car only or all pooled visuals | Measure in Phase 6 | Phase 6 |
+| Dent normal rebuild cost on lower-end devices | Phase 2.2 limits normals to vertices touching moved triangles and inflates bounds once; measured 1.5 ms average / 4 ms max per dent on the reference integrated GPU. Low-profile dent costs and other browsers were not profiled separately | Re-check if a slow device reports collision hitches |

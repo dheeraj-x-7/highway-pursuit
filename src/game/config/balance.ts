@@ -152,6 +152,27 @@ export const BALANCE = {
     impactScrubMin: 0.03,
     impactScrubMax: 0.12,
   },
+  dent: {
+    // Visible body deformation (Phase 2.2). Strength is the 0..1 collision strength.
+    minStrength: 0.18,
+    minDepth: 0.018,
+    maxDepth: 0.145,
+    minRadius: 0.34,
+    maxRadius: 0.82,
+    // Total offset limit per vertex from the original body, so repeated hits stay stable.
+    maxAccumulatedDepth: 0.17,
+    // Vertical radius factor: the dent is flatter vertically to stay on body panels.
+    verticalScale: 0.62,
+    // Raised rim around the indentation: subtle crease profile values.
+    rimStrength: 0.55,
+    rimCenter: 0.68,
+    rimWidth: 0.12,
+    // Scuff decals appear only around stronger impacts; pooled per vehicle.
+    scarMinStrength: 0.45,
+    scarPoolSize: 5,
+    playerContactY: 0.58,
+    policeContactY: 0.62,
+  },
   traffic: {
     poolSize: 12,
     baseTarget: 6,

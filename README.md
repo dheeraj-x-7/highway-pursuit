@@ -174,6 +174,67 @@ physics model, GLBs, police AI, road, UI, graphics profiles and asset pipeline a
   Screenshots are in `docs/screenshots/phase2-1/`. This is automated browser testing, not
   human gameplay testing; phone/touch and other browsers were not checked.
 
+## Phase 2.2 — Visible vehicle collision dents
+
+Phase 2.2 adds localized body deformation on collisions. Physics, damage numbers, AI, audio,
+sparks, day/night, road, UI, camera, graphics profiles and the GLB pipeline are unchanged.
+
+- **GLB handling:** the original GLBs and their source geometry never change. Each visual
+  clones only its deformable body mesh per instance. Player: `Body_paint` (33,136 vertices,
+  62,455 triangles). Police: `Body` (21,348 vertices, 34,209 triangles), cloned per pooled
+  unit. Glass, lights, trim, mirrors, wheels, light bars and chassis are not deformed. The
+  police door livery panels are subdivided (14×5 panel, 8×3 decal) and follow the door
+  through `VehicleDent.addSurface`, so they bend with a door dent instead of hiding it.
+- **Deformation (`VehicleDent.ts`):** a smooth central indentation with a subtle raised rim
+  (`(1-q²)²` core minus a Gaussian rim) aligned to the contact normal. Only vertices inside
+  the dent radius move; the rest of the body keeps its proportions. Original positions,
+  offsets and normals are kept per surface; vertex offsets are clamped to
+  `BALANCE.dent.maxAccumulatedDepth` (0.17 m) so repeated hits stay bounded and stable.
+- **Real contact data:** `CollisionSystem` emits a `vehicleDent` event for player–traffic,
+  player–police (both cars, nitro ram and normal) and police–traffic contacts. The contact
+  normal comes from the existing SAT result; its lateral/forward direction is converted to
+  model space (`+X` right, `-Z` front), extended to the body box boundary to get the contact
+  point, and the dent pushes along the inward normal. Barrier hits emit a dent on the side
+  facing the rail from `GameEngine`. Collision strength is the same 0..1 value used by
+  sparks, camera shake and sound.
+- **Intensity:** minimum strength 0.18; depth 0.018–0.145 m and radius 0.34–0.82 m grow with
+  strength (`t^1.15` and `t^0.85`). Browser-observed maximum body displacement on the player:
+  low-speed strength 0.352 → 0.027 m; medium 0.727 → 0.083 m; strong 1.0 → 0.130 m; rear-end
+  1.0 → 0.145 m; side 0.776 → 0.075 m (police side 0.103 m). Weak hits below 0.18 are ignored.
+- **Supporting detail (`VehicleScars.ts`):** a pool of 5 small transparent scratch/scuff
+  planes per car placed at the deepest dent vertex, only for strength ≥ 0.45. They use a
+  new procedural `createDentScratchTexture()` with thin light/dark scrapes and a faint
+  smudge. Geometry deformation remains the main visual; there are no dark spot blobs.
+- **Persistence and reset:** dents accumulate across the run; later hits do not erase
+  earlier dents. `PlayerConceptVisual.reset()` and `PoliceInterceptorVisual.reset()` restore
+  all original positions, normals, offsets, dent records and scar visibility; a fresh run
+  calls these from the existing reset path. No damage persists across runs.
+- **Performance:** deformation runs only inside `applyDent` on a qualifying collision, never
+  in the frame loop. On impact, normals are recomputed only for triangles touching moved
+  vertices (CSR vertex→triangle adjacency built once at load) instead of rebuilding the full
+  mesh; bounds are inflated once at construction and stay valid without per-impact rebuilds.
+  Browser-measured (production, 1280×720, AMD Radeon integrated via ANGLE D3D11, Medium):
+  dent application averaged 1.53 ms (player 1.78 ms avg / 4 ms max; police 1.24 ms avg / 4 ms
+  max) across 15 dents. Normal driving: 60.0 FPS, p99 16.9 ms, worst 17.5 ms. Repeated real
+  collisions (7 rear-end hits, 15 dents): 60.0 FPS, p99 16.9 ms, worst 17.1 ms, 0 frames over
+  33.4 ms; `collisions` bucket averaged 0.085 ms over the run. No console errors or failed
+  requests. The Phase 2.1 environment-map and light-count fixes are untouched.
+- **Tests:** new `VehicleDent.test.ts` (14 tests) loads the real player and police GLBs in
+  Node and inspects actual vertex positions, normals, bounds and records for all 13 required
+  behaviours plus collision-to-local dent event generation. `npm test`: 18 files, 141 tests
+  pass; lint and production build pass.
+- **Browser verification:** production build on hardware WebGL (ANGLE AMD Radeon). Scripted
+  studio scenarios A–H (low-speed, medium frontal, strong frontal, side, rear-end, multiple
+  hits, both cars, fresh run) and ordinary chase-camera gameplay with repeated real loop
+  collisions passed. All 4 damaged cars restored exactly to original positions after a fresh
+  run (`equal: true`, records 0, scars hidden). Screenshots are in
+  `docs/screenshots/phase2-2/`: undamaged front/rear/side, A–H studio views, comparable
+  before/after angles, both cars, plus `chase-undamaged.jpg`,
+  `chase-after-first-rear-hit.jpg`, `chase-after-several-hits.jpg` and
+  `chase-after-multiple-hits.jpg` from ordinary chase-camera gameplay. This is automated
+  browser testing, not human playtesting; phone/touch, Firefox/Edge/Safari, Low/High profiles
+  and subjective feel were not re-checked in this phase.
+
 ## Setup
 
 Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.

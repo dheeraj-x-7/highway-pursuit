@@ -54,6 +54,7 @@ import { ScoreSystem } from './systems/ScoreSystem';
 import { TrafficSystem, type TrafficDebugInfo } from './systems/TrafficSystem';
 import { createPlayerCarVisual } from './vehicles/VehicleFactory';
 import { createPlayerConceptVisual } from './vehicles/PlayerConceptVisual';
+import { dentImpactFromLocalOutward, trackToLocal, type DentImpact } from './vehicles/VehicleDent';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
 import type { PlayerVisual } from './vehicles/VehicleVisual';
 import { HighwayManager } from './world/HighwayManager';
@@ -243,6 +244,7 @@ export class GameEngine implements GameBridge {
     this.eventBus.on('playerHit', this.handlePlayerHitEvent);
     this.eventBus.on('policeDisabled', this.handlePoliceDisabledEvent);
     this.eventBus.on('collisionSparks', this.handleCollisionSparksEvent);
+    this.eventBus.on('vehicleDent', this.handleVehicleDentEvent);
     this.eventBus.on('takedown', this.handleTakedownEvent);
     this.eventBus.on('nearMiss', this.handleNearMissEvent);
     this.eventBus.on('countdownBeep', this.handleCountdownBeepEvent);
@@ -730,6 +732,29 @@ export class GameEngine implements GameBridge {
         count: 10 + Math.round(8 * hit.strength),
         strength: hit.strength,
       });
+      // A hard barrier hit dents the body side facing the rail, in car-local space.
+      const barrierLocal = trackToLocal(side * BALANCE.road.lateralLimit - body.x, 0, body.heading);
+      const barrierDent = dentImpactFromLocalOutward(
+        barrierLocal.x,
+        barrierLocal.z,
+        body.halfWidth,
+        body.halfLength,
+        BALANCE.dent.playerContactY,
+        hit.strength,
+      );
+      if (barrierDent) {
+        this.eventBus.emit('vehicleDent', {
+          target: 'player',
+          index: 0,
+          x: barrierDent.x,
+          y: barrierDent.y,
+          z: barrierDent.z,
+          nx: barrierDent.nx,
+          ny: barrierDent.ny,
+          nz: barrierDent.nz,
+          strength: barrierDent.strength,
+        });
+      }
       this.edgeHitFlash = 0.35;
     } else if (this.edgeHitFlash > 0) {
       this.edgeHitFlash = Math.max(0, this.edgeHitFlash - simDt);
@@ -878,6 +903,20 @@ export class GameEngine implements GameBridge {
     } else if (event.strength > 0.2) {
       this.rig.shake(event.strength * 0.8, punchDir);
     }
+  };
+
+  private readonly handleVehicleDentEvent = (event: GameplayEvents['vehicleDent']): void => {
+    const impact: DentImpact = {
+      x: event.x,
+      y: event.y,
+      z: event.z,
+      nx: event.nx,
+      ny: event.ny,
+      nz: event.nz,
+      strength: event.strength,
+    };
+    if (event.target === 'player') this.playerVisual.applyDent?.(impact);
+    else this.police.applyDent(event.index, impact);
   };
 
   private readonly handlePoliceDisabledEvent = (event: GameplayEvents['policeDisabled']): void => {

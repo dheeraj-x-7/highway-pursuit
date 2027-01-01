@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HANDLING } from '../config/balance';
 import { approachExp, clamp, lerp } from '../core/math';
 import type { BlobShadowKit } from '../render/BlobShadow';
+import type { DentImpact } from './VehicleDent';
 
 export interface VehicleVisualState {
   speed: number;
@@ -34,6 +35,8 @@ export interface PlayerVisual {
     state: VehicleVisualState,
   ): void;
   reset(): void;
+  /** Optional: applies a localized collision dent on GLB-based visuals. */
+  applyDent?(impact: DentImpact): boolean;
   setBlobVisible(visible: boolean): void;
   setNight(factor: number): void;
   dispose(): void;

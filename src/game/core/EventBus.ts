@@ -10,6 +10,19 @@ export interface GameplayEvents {
     damage: number;
   };
   collisionSparks: { x: number; z: number; count: number; strength: number };
+  /** Visible body dent request, in the target vehicle's model space (front = -Z). */
+  vehicleDent: {
+    target: 'player' | 'police';
+    /** Pool index for police targets; 0 for the player. */
+    index: number;
+    x: number;
+    y: number;
+    z: number;
+    nx: number;
+    ny: number;
+    nz: number;
+    strength: number;
+  };
   nearMiss: { side: -1 | 1; x: number; z: number };
   takedown: { x: number; z: number };
   policeDisabled: { x: number; z: number };

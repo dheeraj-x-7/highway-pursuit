@@ -3,6 +3,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { VISUAL } from '../config/visuals';
 import type { BlobShadowKit } from '../render/BlobShadow';
 import type { PoliceVisualHandle, PoliceVisualTarget } from './PoliceFactory';
+import { VehicleDent, type DentImpact } from './VehicleDent';
+import { VehicleScars } from './VehicleScars';
 import { createPoliceLiveryTexture } from './vehicleTextures';
 
 /** Wheel radius of the optimised interceptor GLB (meters), from scripts/optimize-police-model.mjs. */
@@ -75,6 +77,9 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
   private wheelRoll = 0;
   private nightFactor = 0;
   private brake = false;
+  /** Per-unit deformable copy of the body mesh; shared GLB resource geometry never changes. */
+  private dent: VehicleDent | null = null;
+  private readonly scars: VehicleScars;
 
   constructor(resource: PoliceModelResource, blobShadow?: BlobShadowKit) {
     this.root.name = 'policeInterceptor';
@@ -148,7 +153,13 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
       const isWheel = name.startsWith('Wheel');
       const material = isWheel ? wheelMaterial : materialByName.get(name);
       if (!material) continue;
-      const mesh = new THREE.Mesh(geometry, material);
+      let meshGeometry = geometry;
+      if (name === 'Body') {
+        this.dent = new VehicleDent(geometry);
+        meshGeometry = this.dent.geometry;
+        this.ownedGeometries.push(meshGeometry);
+      }
+      const mesh = new THREE.Mesh(meshGeometry, material);
       mesh.name = name;
       mesh.castShadow = !emissiveNames.has(name);
       mesh.matrixAutoUpdate = true;
@@ -167,6 +178,7 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
     this.redLight = red;
     this.blueLight = blue;
     this.addLiveryDecals(liveryMaterial);
+    this.scars = new VehicleScars(this.chassis);
 
     if (blobShadow) {
       const blob = new THREE.Mesh(blobShadow.geometry, blobShadow.material);
@@ -186,10 +198,21 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
   }
 
   reset(): void {
+    this.dent?.reset();
+    this.scars.reset();
     this.wheelRoll = 0;
     this.root.position.set(0, 0, 0);
     this.root.rotation.set(0, 0, 0);
     for (const wheel of this.wheels) wheel.mesh.rotation.set(0, 0, 0);
+  }
+
+  /** Applies a localized collision dent in model space (front = -Z). */
+  applyDent(impact: DentImpact): boolean {
+    if (!this.dent) return false;
+    const record = this.dent.applyDent(impact);
+    if (!record) return false;
+    if (record.scar) this.scars.add(record.scar, impact.strength);
+    return true;
   }
 
   /** Rolls the wheels with road speed (visual only; movement comes from PoliceSystem). */
@@ -215,6 +238,8 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
     this.root.clear();
     this.chassis.clear();
     this.wheels.length = 0;
+    this.dent = null;
+    this.scars.dispose();
     for (const geometry of this.ownedGeometries) geometry.dispose();
     this.ownedGeometries.length = 0;
     for (const material of this.ownedMaterials) material.dispose();
@@ -314,14 +339,14 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
 
   private addLiveryDecals(liveryMaterial: THREE.Material): void {
     // Clean white door panels sit just outside the door surface, with the generic
-    // "POLICE" wordmark decal on top. Straight panel edges avoid the ragged look of
-    // colouring coarse body triangles.
-    const panelGeometry = new THREE.PlaneGeometry(1.74, 0.52);
+    // "POLICE" wordmark decal on top. Both are subdivided and registered with the body
+    // dent surface in chassis space so they bend with a door dent instead of floating
+    // flat over it.
     const panelMaterial = liveryMaterial.clone();
     panelMaterial.polygonOffset = true;
     panelMaterial.polygonOffsetFactor = -1;
     panelMaterial.polygonOffsetUnits = -1;
-    this.track(panelGeometry, panelMaterial);
+    this.ownedMaterials.push(panelMaterial);
     const texture = createPoliceLiveryTexture();
     const material = new THREE.MeshBasicMaterial({
       map: texture ?? undefined,
@@ -332,19 +357,38 @@ export class PoliceInterceptorVisual implements PoliceVisualTarget {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    const geometry = new THREE.PlaneGeometry(0.94, 0.29);
-    this.track(geometry, material);
+    this.ownedMaterials.push(material);
     if (texture) this.ownedTextures.push(texture);
+
+    const addPanel = (
+      side: number,
+      width: number,
+      height: number,
+      segX: number,
+      segY: number,
+      x: number,
+      y: number,
+      z: number,
+      panelMaterialOverride: THREE.Material,
+      renderOrder: number,
+    ): void => {
+      const source = new THREE.PlaneGeometry(width, height, segX, segY);
+      source.rotateY(side > 0 ? Math.PI / 2 : -Math.PI / 2);
+      source.translate(side * x, y, z);
+      let geometry: THREE.BufferGeometry = source;
+      if (this.dent) {
+        geometry = this.dent.addSurface(source);
+        source.dispose();
+      } else {
+        this.ownedGeometries.push(source);
+      }
+      const mesh = new THREE.Mesh(geometry, panelMaterialOverride);
+      mesh.renderOrder = renderOrder;
+      this.chassis.add(mesh);
+    };
     for (const side of [1, -1]) {
-      const panel = new THREE.Mesh(panelGeometry, panelMaterial);
-      panel.position.set(side * DOOR_PANEL_X, DOOR_PANEL_Y, DOOR_PANEL_Z);
-      panel.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      panel.renderOrder = 2;
-      const decal = new THREE.Mesh(geometry, material);
-      decal.position.set(side * DECAL_X, DECAL_Y, DECAL_Z);
-      decal.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      decal.renderOrder = 3;
-      this.chassis.add(panel, decal);
+      addPanel(side, 1.74, 0.52, 14, 5, DOOR_PANEL_X, DOOR_PANEL_Y, DOOR_PANEL_Z, panelMaterial, 2);
+      addPanel(side, 0.94, 0.29, 8, 3, DECAL_X, DECAL_Y, DECAL_Z, material, 3);
     }
   }
 
@@ -374,6 +418,7 @@ export function createPoliceInterceptorVisual(
     setNight: (factor: number) => visual.setNight(factor),
     setBrake: (active: boolean) => visual.setBrake(active),
     advance: (dt: number, speed: number) => visual.advance(dt, speed),
+    applyDent: (impact: DentImpact) => visual.applyDent(impact),
     dispose: () => visual.dispose(),
   };
 }

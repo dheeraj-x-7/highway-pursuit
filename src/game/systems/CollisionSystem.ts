@@ -3,6 +3,7 @@ import type { EventBus } from '../core/EventBus';
 import { clamp } from '../core/math';
 import type { Rng } from '../core/Rng';
 import type { PlayerVehicle } from '../vehicles/PlayerVehicle';
+import { dentImpactFromOutward, type DentImpact } from '../vehicles/VehicleDent';
 import {
   closingSpeed,
   satOverlap,
@@ -168,6 +169,20 @@ export class CollisionSystem {
         count: 6 + Math.round(6 * ratio),
         strength,
       });
+      // The traffic car keeps its arcade response; the player GLB body takes the dent.
+      this.emitDent(
+        'player',
+        0,
+        dentImpactFromOutward(
+          -hit.nx,
+          -hit.ns,
+          body.heading,
+          body.halfWidth,
+          body.halfLength,
+          BALANCE.dent.playerContactY,
+          strength,
+        ),
+      );
     }
   }
 
@@ -328,6 +343,7 @@ export class CollisionSystem {
           count: Math.max(12, sparks),
           strength,
         });
+        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength);
       } else {
         this.police.damage(pv.index, this.rng.range(d.policeContactHealthMin, d.policeContactHealthMax));
         this.police.forceRecover(pv.index);
@@ -342,8 +358,67 @@ export class CollisionSystem {
           count: sparks,
           strength,
         });
+        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength);
       }
     }
+  }
+
+  /** Sends one dent to each car from the player-police contact normal (B -> A). */
+  private emitContactDents(
+    nx: number,
+    ns: number,
+    policeHalfW: number,
+    policeHalfL: number,
+    policeIndex: number,
+    strength: number,
+  ): void {
+    const body = this.playerCollider;
+    const playerYaw = body.yaw;
+    // Collider yaw is -heading, so the player heading is -yaw.
+    const heading = -playerYaw;
+    const playerHalfW = body.halfW;
+    const playerHalfL = body.halfL;
+    this.emitDent(
+      'player',
+      0,
+      dentImpactFromOutward(
+        -nx,
+        -ns,
+        heading,
+        playerHalfW,
+        playerHalfL,
+        BALANCE.dent.playerContactY,
+        strength,
+      ),
+    );
+    this.emitDent(
+      'police',
+      policeIndex,
+      dentImpactFromOutward(
+        nx,
+        ns,
+        0,
+        policeHalfW,
+        policeHalfL,
+        BALANCE.dent.policeContactY,
+        strength,
+      ),
+    );
+  }
+
+  private emitDent(target: 'player' | 'police', index: number, impact: DentImpact | null): void {
+    if (!impact) return;
+    this.bus.emit('vehicleDent', {
+      target,
+      index,
+      x: impact.x,
+      y: impact.y,
+      z: impact.z,
+      nx: impact.nx,
+      ny: impact.ny,
+      nz: impact.nz,
+      strength: impact.strength,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -390,6 +465,19 @@ export class CollisionSystem {
           count: 8,
           strength: 0.6,
         });
+        this.emitDent(
+          'police',
+          pv.index,
+          dentImpactFromOutward(
+            -hit.nx,
+            -hit.ns,
+            0,
+            pv.halfW,
+            pv.halfL,
+            BALANCE.dent.policeContactY,
+            0.6,
+          ),
+        );
       }
     }
   }

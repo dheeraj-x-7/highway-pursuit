@@ -105,6 +105,44 @@ export function createScuffTexture(): THREE.CanvasTexture | null {
   return finishTexture(canvas);
 }
 
+/**
+ * Transparent scratch overlay placed on strong dent centres. It has thin light and dark
+ * scrapes and only a faint smudge, so the deformed body geometry stays the main read.
+ */
+export function createDentScratchTexture(): THREE.CanvasTexture | null {
+  const made = makeCanvas(128);
+  if (!made) return null;
+  const { canvas, ctx } = made;
+  ctx.clearRect(0, 0, 128, 128);
+  let seed = 9173;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const smudge = ctx.createRadialGradient(64, 64, 4, 64, 64, 46);
+  smudge.addColorStop(0, 'rgba(24, 26, 30, 0.24)');
+  smudge.addColorStop(1, 'rgba(24, 26, 30, 0)');
+  ctx.fillStyle = smudge;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 10; i++) {
+    const dark = i % 2 === 0;
+    ctx.strokeStyle = dark
+      ? `rgba(26, 28, 32, ${0.34 + rand() * 0.22})`
+      : `rgba(232, 236, 242, ${0.45 + rand() * 0.3})`;
+    ctx.lineWidth = 1 + rand() * 1.2;
+    const x = 26 + rand() * 46;
+    const y = 38 + rand() * 52;
+    const length = 18 + rand() * 34;
+    const angle = -0.4 + (rand() - 0.5) * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(angle) * length, y + Math.sin(angle) * length * 0.5);
+    ctx.stroke();
+  }
+  return finishTexture(canvas);
+}
+
 /** Radial light pool used on the road under street lamps at night. */
 export function createLightPoolTexture(): THREE.CanvasTexture | null {
   const made = makeCanvas(128);

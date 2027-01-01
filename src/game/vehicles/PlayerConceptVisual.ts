@@ -5,6 +5,8 @@ import { approachExp, clamp, lerp } from '../core/math';
 import type { BlobShadowKit } from '../render/BlobShadow';
 import { damageLevel, damageStage } from '../systems/damage';
 import type { PlayerVisual, VehicleVisualState } from './VehicleVisual';
+import { VehicleDent, type DentImpact } from './VehicleDent';
+import { VehicleScars } from './VehicleScars';
 import { createCrackTexture, createScuffTexture } from './vehicleTextures';
 
 /** Tyre radius of the optimised player GLB (meters), from scripts/optimize-player-model.mjs. */
@@ -43,6 +45,9 @@ export class PlayerConceptVisual implements PlayerVisual {
   private readonly dentDecals: Decal[] = [];
   private readonly crackDecal: Decal;
   private readonly blobMesh: THREE.Mesh | null = null;
+  /** Per-instance deformable copy of the painted body mesh (source GLB stays untouched). */
+  private dent: VehicleDent | null = null;
+  private readonly scars: VehicleScars;
 
   private wheelRoll = 0;
   private rearWheelRoll = 0;
@@ -163,7 +168,15 @@ export class PlayerConceptVisual implements PlayerVisual {
       if (loadedMaterial && !byName.has(key)) loadedMaterial.dispose();
       mesh.castShadow = !emissiveKeys.has(key);
       mesh.receiveShadow = false;
-      if (mesh.geometry) this.ownedGeometries.push(mesh.geometry);
+      const sourceGeometry = mesh.geometry as THREE.BufferGeometry | undefined;
+      if (sourceGeometry) {
+        this.ownedGeometries.push(sourceGeometry);
+        // Only the painted body shell deforms. Glass, lights, trim and wheels stay as-is.
+        if (mesh.name === 'Body_paint') {
+          this.dent = new VehicleDent(sourceGeometry);
+          mesh.geometry = this.dent.geometry;
+        }
+      }
     });
 
     for (const name of ['WheelFrontL', 'WheelFrontR', 'WheelRearL', 'WheelRearR']) {
@@ -174,6 +187,7 @@ export class PlayerConceptVisual implements PlayerVisual {
     }
 
     this.chassis.add(model);
+    this.scars = new VehicleScars(this.chassis);
     model.updateMatrixWorld(true);
 
     // Raycast-placed damage decals sit flush on the real body surface.
@@ -300,7 +314,18 @@ export class PlayerConceptVisual implements PlayerVisual {
     this.applyLamps();
   }
 
+  /** Applies a localized collision dent in model space (front = -Z). */
+  applyDent(impact: DentImpact): boolean {
+    if (!this.dent) return false;
+    const record = this.dent.applyDent(impact);
+    if (!record) return false;
+    if (record.scar) this.scars.add(record.scar, impact.strength);
+    return true;
+  }
+
   reset(): void {
+    this.dent?.reset();
+    this.scars.reset();
     this.wheelRoll = 0;
     this.rearWheelRoll = 0;
     this.pitch = 0;
@@ -387,6 +412,9 @@ export class PlayerConceptVisual implements PlayerVisual {
     this.root.clear();
     this.chassis.clear();
     this.wheels.length = 0;
+    this.dent?.dispose();
+    this.dent = null;
+    this.scars.dispose();
     for (const geometry of this.ownedGeometries) geometry.dispose();
     this.ownedGeometries.length = 0;
     for (const material of this.ownedMaterials) material.dispose();

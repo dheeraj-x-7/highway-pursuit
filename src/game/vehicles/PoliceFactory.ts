@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BALANCE } from '../config/balance';
 import { VISUAL } from '../config/visuals';
 import type { BlobShadowKit } from '../render/BlobShadow';
+import type { DentImpact } from './VehicleDent';
 import { VehicleVisual, type VehicleVisualParts, type VehicleVisualState } from './VehicleVisual';
 import {
   archLip,
@@ -20,6 +21,7 @@ import { createPoliceLiveryTexture } from './vehicleTextures';
 export interface PoliceVisualTarget {
   readonly root: THREE.Group;
   reset(): void;
+  applyDent?(impact: DentImpact): boolean;
   setBlobVisible(visible: boolean): void;
 }
 
@@ -31,6 +33,8 @@ export interface PoliceVisualHandle {
   setBrake: (active: boolean) => void;
   /** Optional per-frame wheel animation; movement itself stays in PoliceSystem. */
   advance?: (dt: number, speed: number) => void;
+  /** Optional localized dent on GLB-based interceptors. */
+  applyDent?: (impact: DentImpact) => boolean;
   dispose: () => void;
 }
 

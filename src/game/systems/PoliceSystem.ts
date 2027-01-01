@@ -12,6 +12,7 @@ import {
   createPoliceInterceptorVisual,
 } from '../vehicles/PoliceInterceptorVisual';
 import { VehicleBody } from '../vehicles/VehicleBody';
+import type { DentImpact } from '../vehicles/VehicleDent';
 import {
   clampPoliceAggression,
   isLostContact,
@@ -504,6 +505,13 @@ export class PoliceSystem {
     unit.sideSign = b.x >= playerX ? 1 : -1;
     unit.view.speed = b.speed;
     this.syncView(unit);
+  }
+
+  /** Applies a localized collision dent to a pooled police unit's GLB body. */
+  applyDent(index: number, impact: DentImpact): boolean {
+    const unit = this.units[index];
+    if (!unit || !unit.active) return false;
+    return unit.handle.applyDent?.(impact) ?? false;
   }
 
   /** Called after a contact with the player or traffic: an attack is over. */

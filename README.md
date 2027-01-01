@@ -139,6 +139,41 @@ Gameplay rules, police AI, road, GLB models, UI flows and graphics profiles are 
 
 See [docs/PHASE2_DRIVING_PHYSICS.md](docs/PHASE2_DRIVING_PHYSICS.md) for details.
 
+## Phase 2.1 — Collision and performance stabilization
+
+Phase 2.1 fixes vehicle-to-vehicle contact and removes a late-game frame hitch. The Phase 2
+physics model, GLBs, police AI, road, UI, graphics profiles and asset pipeline are preserved.
+
+- **Collision bug fixed:** collision response was gated by a contact flag that only let the
+  first overlapping step apply separation, and the police AI drove straight back in, so a
+  police car could pass through the player. Separation and impulse now run on every
+  overlapping step, police AI gets a short separation window and knock velocity, and a
+  mid-step check covers fast encounters.
+- **Solid impacts:** mass-weighted separation, restitution 0.22 friction 0.3 impulse into the
+  existing speed/slip state, bounded yaw response, speed scrub, police knock and recovery,
+  impact-scaled camera shake, directional camera punch, sparks, sound and a brief body jolt.
+  Values are in `BALANCE.collision` in `src/game/config/balance.ts`.
+- **Profiling:** `?debug=perf` (and dev) now keeps frame-time percentiles and section timings
+  (physics, traffic, police, collisions, particles, score, highway, HUD, visuals, camera,
+  audio, render), read with `window.__game.getPerfReport()`.
+- **Hitch removed:** in the default dynamic time-of-day mode, turning on the street lamps and
+  headlight at dusk added lights to the scene, which made Three.js recompile every material
+  and produced a 1416 ms frame. Lights now stay in the scene with zero intensity by day, and
+  time-of-day visuals update at 10 Hz. The same dusk run now holds **60 FPS**, p99 17.4 ms,
+  worst frame 18.0 ms, 0 frames over 33.4 ms (was 50.6 FPS, 4 frames over 33.4 ms).
+- **Profiling results (Medium, 1280×720, AMD Radeon integrated, production build):** 5
+  scenarios of 8 s each (solo, traffic, 1 police, 3 police day, 3 police night) all hold
+  60 FPS with p99 ≤ 17.4 ms and worst frame ≤ 18.4 ms. Simulation sections total about
+  0.18–0.38 ms per step; collision allocation was removed from SAT. Draw calls 108–202
+  (3 police night: 202 draws, 607,445 triangles; Medium profile).
+- **Tests:** new `VehicleCollision.test.ts` (14 tests). `npm test`: 17 files, 127 tests pass.
+  Lint and production build pass.
+- **Browser check:** scripted production runs cover head-on, rear-end, side, angled,
+  high-speed, repeated contact, pursuit recovery, barrier, traffic and night collisions.
+  No overlap or pass-through was observed; no console errors or failed asset requests.
+  Screenshots are in `docs/screenshots/phase2-1/`. This is automated browser testing, not
+  human gameplay testing; phone/touch and other browsers were not checked.
+
 ## Setup
 
 Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.

@@ -34,6 +34,11 @@ export class VehicleBody {
   /** Acceleration readings for visual body roll and pitch. */
   longitudinalAccel = 0;
   lateralAccel = 0;
+  /** Short-lived visual jolt from a collision impact, radians. */
+  impactRoll = 0;
+  impactPitch = 0;
+  /** Seconds left in which a collision yaw kick may exceed the normal grip yaw cap. */
+  yawKickTimer = 0;
   prevX = 0;
   prevS = 0;
 
@@ -54,6 +59,9 @@ export class VehicleBody {
     this.steeringAngle = 0;
     this.longitudinalAccel = 0;
     this.lateralAccel = 0;
+    this.impactRoll = 0;
+    this.impactPitch = 0;
+    this.yawKickTimer = 0;
     this.prevX = x;
     this.prevS = s;
   }
@@ -103,6 +111,38 @@ export class VehicleBody {
     this.lateralVelocity *= f;
   }
 
+  /**
+   * Applies a collision velocity change in world (x, s) coordinates plus a capped yaw
+   * response. The change stays in the same speed/slip variables the driving model
+   * integrates, so the next fixed step remains stable.
+   */
+  applyCollisionImpulse(dvx: number, dvs: number, yawKick: number): void {
+    const h = HANDLING;
+    const ddx = finite(dvx, 0);
+    const dds = finite(dvs, 0);
+    const sin = Math.sin(this.heading);
+    const cos = Math.cos(this.heading);
+    const dForward = ddx * sin + dds * cos;
+    const dRight = ddx * cos - dds * sin;
+    this.impactPitch = clamp(this.impactPitch + dForward * 0.0035, -0.055, 0.055);
+    this.impactRoll = clamp(this.impactRoll + dRight * 0.0075, -0.075, 0.075);
+    const maxV = h.maxSpeed * 1.35;
+    let vx = this.worldVx + ddx;
+    let vs = this.worldVs + dds;
+    const mag = Math.hypot(vx, vs);
+    if (mag > maxV) {
+      const scale = maxV / mag;
+      vx *= scale;
+      vs *= scale;
+    }
+    this.setWorldVelocity(vx, vs);
+    const kick = finite(yawKick, 0);
+    if (Math.abs(kick) > 1e-4) {
+      this.angularVelocity = clamp(this.angularVelocity + kick, -1.6, 1.6);
+      this.yawKickTimer = 0.22;
+    }
+  }
+
   /** Adds an inward sideways velocity after a hard barrier hit, keeping forward motion. */
   applyBarrierBounce(side: -1 | 1, bounceSpeed: number): void {
     let vx = this.worldVx;
@@ -142,6 +182,10 @@ export class VehicleBody {
     if (step <= 0) return 0;
 
     const h = HANDLING;
+    const joltDecay = Math.exp(-step / 0.09);
+    this.impactRoll *= joltDecay;
+    this.impactPitch *= joltDecay;
+    if (this.yawKickTimer > 0) this.yawKickTimer = Math.max(0, this.yawKickTimer - step);
     const throttle = clamp(finite(input.throttle, 0), 0, 1);
     const brake = clamp(finite(input.brake, 0), 0, 1);
     const steerInput = clamp(finite(input.steer, 0), -1, 1);
@@ -220,10 +264,12 @@ export class VehicleBody {
     const yawCap = handbrake ? yawCapNormal * h.handbrakeYawBoost : yawCapNormal;
     const targetYaw = clamp(kinematicYaw, -yawCap, yawCap);
     const yawTau = handbrake ? h.handbrakeYawResponse : h.yawResponse;
+    // A recent collision kick may briefly exceed the grip cap so the impact stays readable.
+    const yawLimit = yawCap * (this.yawKickTimer > 0 ? 3.2 : 1.2);
     this.angularVelocity = clamp(
       this.angularVelocity + (targetYaw - this.angularVelocity) * expApproach(step, yawTau),
-      -yawCap * 1.2,
-      yawCap * 1.2,
+      -yawLimit,
+      yawLimit,
     );
 
     // Lateral grip force opposes sideways slip. Lower grip during handbrake allows a slide.
@@ -298,6 +344,10 @@ export class VehicleBody {
     if (!Number.isFinite(this.steeringAngle)) this.steeringAngle = 0;
     if (!Number.isFinite(this.longitudinalAccel)) this.longitudinalAccel = 0;
     if (!Number.isFinite(this.lateralAccel)) this.lateralAccel = 0;
+    if (!Number.isFinite(this.impactRoll)) this.impactRoll = 0;
+    if (!Number.isFinite(this.impactPitch)) this.impactPitch = 0;
+    if (!Number.isFinite(this.yawKickTimer)) this.yawKickTimer = 0;
+    else this.yawKickTimer = clamp(this.yawKickTimer, 0, 1);
     if (!Number.isFinite(this.prevX)) this.prevX = this.x;
     if (!Number.isFinite(this.prevS)) this.prevS = this.s;
     if (!Number.isFinite(this.prevHeading)) this.prevHeading = this.heading;

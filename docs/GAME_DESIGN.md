@@ -274,16 +274,30 @@ go above 100; extra gain is lost, so players are encouraged to spend it.
 | Collision | Base damage to player | Other effect |
 | --- | --- | --- |
 | Player hits traffic vehicle | 18 (glancing) to 35 (high closing speed) | Speed drops to the traffic vehicle's speed or below. Combo resets. |
-| Player hits police car (no nitro) | 8 to 15 | Small speed loss. Combo resets. |
-| Player rams police car while nitro is active | 2 to 5 | Police takes heavy damage. Player keeps most speed. Combo is not reset. |
-| Police rams player from behind or side | 8 to 15 | Player is pushed sideways. Combo resets. |
+| Player hits police car (no nitro) | 8 to 15 | Both cars exchange momentum; player loses speed and can be deflected. Combo resets. |
+| Player rams police car while nitro is active | 2 to 5 | Police takes heavy damage and is shoved away. Player keeps most speed. Combo is not reset. |
+| Police rams player from behind or side | 8 to 15 | Player is pushed in the impact direction and slowed; side or angled hits also add a small heading kick. Combo resets. |
 | Road edge scrape | 0 | Speed scrub. |
+
+Collision response (Phase 2.1):
+
+- Vehicles never pass through each other. Player and police boxes are separated every
+  overlapping step (mass-weighted), and a fast encounter is also checked at the mid-step
+  pose. Police are pushed out too, and their AI steers away from the player for 0.85 s after
+  an impact before it resumes the chase.
+- The impulse uses relative speed along the contact normal, restitution 0.22 and masses
+  1250 kg (player) / 1650 kg (police). Light contact gives a small push; heavy contact gives
+  a larger push, speed loss, a bounded yaw kick (up to 0.6 rad/s) and a brief body jolt.
+  Impacts never send the car flying or spin it uncontrollably.
+- Impact feedback scales with closing speed: sparks (4–16 particles), camera shake and a
+  short directional camera punch, plus the crash sound. Light touches stay quiet.
 
 Rules to keep collisions fair:
 
 - After any collision, the player gets 0.6 s of "mercy time" with no new damage. This prevents
   one touch from draining the whole bar in several frames.
-- Collision damage is applied once per contact event, not once per frame.
+- Collision damage, events and effects are applied once per contact window (0.45 s per
+  player-police pair), not once per frame.
 
 Police health: each police car has its own health (100). Player ramming while nitro is active
 deals 30–40 health per solid hit. A police car that hits traffic or the road edge takes damage

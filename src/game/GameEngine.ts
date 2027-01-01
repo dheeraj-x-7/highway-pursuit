@@ -35,7 +35,7 @@ import { createBlobShadowKit, type BlobShadowKit } from './render/BlobShadow';
 import { CameraRig, type CameraState } from './render/CameraRig';
 import { EnvironmentMap } from './render/EnvironmentMap';
 import { Lighting } from './render/Lighting';
-import { PerfMonitor, type PerfSample } from './render/PerfMonitor';
+import { PerfMonitor, type PerfReport, type PerfSample } from './render/PerfMonitor';
 import { Renderer } from './render/Renderer';
 import { SkyDome } from './render/SkyDome';
 import { SaveManager } from './save/SaveManager';
@@ -129,6 +129,7 @@ export class GameEngine implements GameBridge {
   private hudStepCounter = 0;
   private readonly adaptive: AdaptiveResolution;
   private readonly perfMonitor = new PerfMonitor();
+  private readonly profiling: boolean;
   private readonly loop: GameLoop;
   private readonly listeners = new Set<() => void>();
   private readonly isTouchDevice: boolean;
@@ -138,6 +139,7 @@ export class GameEngine implements GameBridge {
   private snapshot: GameSnapshot;
   private timeSetting: TimeOfDaySetting = 'dynamic';
   private timePhase = 0;
+  private timeOfDayAccumulator = 0;
   private palette: TimeOfDayPalette;
   private nightFactor = 0;
   private profileSetting: GraphicsProfileSetting = 'auto';
@@ -155,6 +157,7 @@ export class GameEngine implements GameBridge {
     this.isTouchDevice = detectTouchDevice();
     this.debugPerf =
       new URLSearchParams(window.location.search).get('debug') === 'perf';
+    this.profiling = import.meta.env.DEV || this.debugPerf;
     this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     this.saveManager = new SaveManager();
@@ -213,7 +216,9 @@ export class GameEngine implements GameBridge {
     this.headlight.position.set(0, 0.7, -1.9);
     this.headlight.target.position.set(0, 0.05, -24);
     this.headlight.castShadow = false;
-    this.headlight.visible = false;
+    // Keep the spotlight visible with zero intensity by day so the light count never
+    // changes; a changed light count recompiles every material shader at dusk.
+    this.headlight.visible = true;
     this.playerVisual.root.add(this.headlight, this.headlight.target);
     this.police = new PoliceSystem(
       new Rng(seedFromNow()),
@@ -439,6 +444,42 @@ export class GameEngine implements GameBridge {
     };
   }
 
+  /** Developer-only profiler data for ?debug=perf and dev browser checks. */
+  getPerfReport(): PerfReport & {
+    drawCalls: number;
+    triangles: number;
+    heapMb: number | null;
+    profile: GraphicsProfile;
+    renderScale: number;
+    activeTraffic: number;
+    activePolice: number;
+    activeParticles: number;
+  } {
+    const info = this.renderer.webgl.info;
+    const memory = (
+      performance as Performance & { memory?: { usedJSHeapSize?: number } }
+    ).memory;
+    return {
+      ...this.perfMonitor.getReport(),
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      heapMb:
+        memory?.usedJSHeapSize !== undefined
+          ? round(memory.usedJSHeapSize / 1048576, 2)
+          : null,
+      profile: this.effectiveProfile,
+      renderScale: round(this.renderer.renderScale, 2),
+      activeTraffic: this.traffic.activeCount,
+      activePolice: this.police.activeCount,
+      activeParticles: this.particles.activeCount,
+    };
+  }
+
+  /** Clears the rolling frame-time distribution and section timings. */
+  resetPerfStats(): void {
+    this.perfMonitor.resetStats();
+  }
+
   /** Developer-only state dump for scripted browser checks (near misses, police states). */
   getDebugState(): {
     player: {
@@ -538,10 +579,8 @@ export class GameEngine implements GameBridge {
     this.audio.dispose();
     this.loop.stop();
 
-    if (import.meta.env.DEV) {
-      const win = window as Window & { __game?: GameEngine };
-      if (win.__game === this) delete win.__game;
-    }
+    const win = window as Window & { __game?: GameEngine };
+    if (win.__game === this) delete win.__game;
 
     this.input.dispose();
     this.touchController.clearAll();
@@ -570,10 +609,15 @@ export class GameEngine implements GameBridge {
     if (phase !== 'paused' && phase !== 'boot' && phase !== 'loading' && phase !== 'gameover') {
       // The day/night cycle advances in the menu and during the run; Day and Night hold still.
       this.timePhase = advancePhase(this.timePhase, dt, this.timeSetting);
-      const palette = paletteAtPhase(this.timePhase);
       if (this.timeSetting === 'dynamic') {
-        this.palette = palette;
-        this.applyTimeOfDay(false);
+        // The cycle is slow (150 s), so 10 Hz palette updates look identical to per-step
+        // updates and skip most of the per-step work on sky, lights, lamps and vehicles.
+        this.timeOfDayAccumulator += dt;
+        if (this.timeOfDayAccumulator >= SIM.TIME_OF_DAY_REFRESH) {
+          this.timeOfDayAccumulator = 0;
+          this.palette = paletteAtPhase(this.timePhase);
+          this.applyTimeOfDay(false);
+        }
       }
     }
     if (phase === 'menu') {
@@ -664,6 +708,8 @@ export class GameEngine implements GameBridge {
       this.currentInput.nitro = sampled.nitro;
     }
 
+    const prof = this.profiling;
+    let mark = prof ? performance.now() : 0;
     const body = this.player.body;
     const previousPlayerS = body.s;
     const result = this.player.step(simDt, this.currentInput);
@@ -699,10 +745,20 @@ export class GameEngine implements GameBridge {
     }
     if (result.nitroStarted) this.eventBus.emit('nitroToggle', { active: true });
     if (result.nitroEnded) this.eventBus.emit('nitroToggle', { active: false });
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('physics', now - mark);
+      mark = now;
+    }
 
     const profile = GRAPHICS_PROFILES[this.effectiveProfile];
     const targets = this.director.step(simDt, body.s, profile.maxTraffic, profile.maxPolice);
     this.traffic.step(simDt, body.s, targets.trafficTarget);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('traffic', now - mark);
+      mark = now;
+    }
     this.playerView.s = body.s;
     this.playerView.x = body.x;
     // Police pacing uses forward speed; reverse must not make a pursuit target negative.
@@ -716,7 +772,17 @@ export class GameEngine implements GameBridge {
       targets.policeTarget,
       targets.stage,
     );
-    this.collisions.step(this.player);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('police', now - mark);
+      mark = now;
+    }
+    this.collisions.step(this.player, simDt);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('collisions', now - mark);
+      mark = now;
+    }
     if (!wasEnding) {
       this.traffic.collectNearMisses(
         previousPlayerS,
@@ -728,6 +794,11 @@ export class GameEngine implements GameBridge {
       );
     }
     this.score.update(simDt, body.s, this.player);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('score', now - mark);
+      mark = now;
+    }
     this.particles.updateAmbient({
       dt: simDt,
       playerX: body.x,
@@ -743,10 +814,23 @@ export class GameEngine implements GameBridge {
       reducedFlash: this.reducedFlash,
     });
     this.particles.update(simDt, body.trackSpeed);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('particles', now - mark);
+      mark = now;
+    }
     this.highway.update(body.s);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('highway', now - mark);
+      mark = now;
+    }
     this.hudStepCounter++;
     if (this.hudStepCounter % SIM.HUD_PUBLISH_STEP_INTERVAL === 0) {
       this.publish({ hud: this.buildHud() });
+    }
+    if (prof) {
+      this.perfMonitor.addBucket('hud', performance.now() - mark);
     }
 
     if (wasEnding) {
@@ -786,10 +870,13 @@ export class GameEngine implements GameBridge {
   private readonly handlePlayerHitEvent = (event: GameplayEvents['playerHit']): void => {
     this.score.handlePlayerHit(event.kind, event.damaged, event.damage);
     this.audio.playHit(event.strength, event.kind);
+    // Push the camera away from the impact point (event.x is the other object's x).
+    const offset = this.player.body.x - event.x;
+    const punchDir = Math.abs(offset) > 0.05 ? Math.sign(offset) : 0;
     if (event.kind === 'barrier') {
-      if (event.strength > 0.25) this.rig.shake(event.strength * 0.9);
+      if (event.strength > 0.25) this.rig.shake(event.strength * 0.9, punchDir);
     } else if (event.strength > 0.2) {
-      this.rig.shake(event.strength * 0.8);
+      this.rig.shake(event.strength * 0.8, punchDir);
     }
   };
 
@@ -861,6 +948,7 @@ export class GameEngine implements GameBridge {
     this.gameOverBlend = 0;
     this.hudStepCounter = 0;
     this.menuAnchor = 0;
+    this.timeOfDayAccumulator = 0;
     this.countdownTimer = 0;
     this.goCaptionTimer = 0;
     this.lastCountdownCaption = null;
@@ -921,6 +1009,8 @@ export class GameEngine implements GameBridge {
     const phase = this.snapshot.phase;
     const reducedMotion = this.reducedMotionQuery.matches;
     const inRun = phase !== 'loading' && phase !== 'menu';
+    const prof = this.profiling;
+    let mark = prof ? performance.now() : 0;
     const body = this.player.body;
     const interpolatedX = lerp(body.prevX, body.x, alpha);
     const interpolatedHeading = lerpAngle(body.prevHeading, body.heading, alpha);
@@ -948,6 +1038,8 @@ export class GameEngine implements GameBridge {
         lateralVelocity: body.lateralVelocity,
         lateralAccel: body.lateralAccel,
         longitudinalAccel: body.longitudinalAccel,
+        impactRoll: body.impactRoll,
+        impactPitch: body.impactPitch,
       });
       this.traffic.render(alpha, body.s);
       this.police.render(alpha, body.s, dtSec);
@@ -990,12 +1082,30 @@ export class GameEngine implements GameBridge {
       };
     }
 
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('visuals', now - mark);
+      mark = now;
+    }
     this.rig.update(dtSec, cameraState);
     this.sky.update(this.rig.camera.position);
     this.lighting.update(0);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('camera', now - mark);
+      mark = now;
+    }
 
     this.updateAudio(dtSec, phase);
+    if (prof) {
+      const now = performance.now();
+      this.perfMonitor.addBucket('audio', now - mark);
+      mark = now;
+    }
     this.renderer.render(this.scene, this.rig.camera);
+    if (prof) {
+      this.perfMonitor.addBucket('render', performance.now() - mark);
+    }
 
     const adaptiveResult = this.adaptive.sample(frameDeltaMs, dtSec, inRun);
     if (adaptiveResult.scaleChanged) {
@@ -1003,7 +1113,7 @@ export class GameEngine implements GameBridge {
     }
     if (adaptiveResult.qualityStepDown) this.handleAutoQualityStepDown();
 
-    const sample = this.perfMonitor.recordFrame(frameDeltaMs);
+    const sample = this.perfMonitor.recordFrame(frameDeltaMs, prof);
     if (sample && this.debugPerf) {
       this.publish({ perf: this.buildPerfSnapshot(sample) });
     }
@@ -1239,7 +1349,6 @@ export class GameEngine implements GameBridge {
     this.traffic.setNight(night);
     this.playerVisual.setNight(night);
     this.headlight.intensity = 130 * night;
-    this.headlight.visible = night > 0.02;
   }
 
   private readonly handleBeforeUnload = (): void => {
@@ -1286,7 +1395,8 @@ export class GameEngine implements GameBridge {
 
 export function createGame(container: HTMLElement): GameEngine {
   const engine = new GameEngine(container);
-  if (import.meta.env.DEV) {
+  const debugPerf = new URLSearchParams(window.location.search).get('debug') === 'perf';
+  if (import.meta.env.DEV || debugPerf) {
     (window as Window & { __game?: GameEngine }).__game = engine;
   }
   return engine;

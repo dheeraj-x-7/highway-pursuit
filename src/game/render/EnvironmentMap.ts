@@ -91,8 +91,7 @@ export class EnvironmentMap {
     (u.uSunColor.value as THREE.Color).set(palette.sunGlow);
     (u.uSunDir.value as THREE.Vector3).set(...palette.sunDir);
     u.uSunPower.value = palette.moon > 0.5 ? 1.2 : 3;
-    this.material.needsUpdate = true;
-
+    // Uniform changes only: the shader source never changes, so no program rebuild.
     const next = this.pmrem.fromScene(this.envScene, 0.04, 0.1, 100);
     if (this.target) this.target.dispose();
     this.target = next;

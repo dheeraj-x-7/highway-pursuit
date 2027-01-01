@@ -334,9 +334,9 @@ export class PlayerConceptVisual implements PlayerVisual {
     const lateralAccel = state.lateralAccel ?? 0;
     const lateralT = clamp(lateralAccel / HANDLING.maxLateralAccel, -1, 1);
     const longitudinalAccel = state.longitudinalAccel;
-    const targetRoll = lateralT * 0.055;
+    const targetRoll = lateralT * 0.055 + (state.impactRoll ?? 0);
     const targetPitch =
-      longitudinalAccel !== undefined
+      (longitudinalAccel !== undefined
         ? longitudinalAccel >= 0
           ? clamp(longitudinalAccel / HANDLING.acceleration, 0, 1) * 0.026
           : clamp(longitudinalAccel / HANDLING.braking, -1, 0) * 0.045
@@ -346,7 +346,7 @@ export class PlayerConceptVisual implements PlayerVisual {
             ? -0.045
             : state.throttle > 0
               ? 0.016
-              : 0;
+              : 0) + (state.impactPitch ?? 0);
     this.roll = approachExp(this.roll, targetRoll, dt, 0.09);
     this.pitch = approachExp(this.pitch, targetPitch, dt, 0.12);
     this.yaw = approachExp(this.yaw, 0, dt, 0.1);

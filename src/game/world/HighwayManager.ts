@@ -134,9 +134,12 @@ export class HighwayManager {
     const firstK = Math.floor((this.anchorS - 12 - 25) / LAMP_SPACING);
     for (let i = 0; i < this.streetLights.length; i++) {
       const light = this.streetLights[i];
-      const on = i < this.lightBudget && this.nightFactor > 0.03;
+      const on = i < this.lightBudget;
+      // Lamp lights stay in the scene all day with zero intensity. Adding or removing a
+      // light changes the shader program for every material, which stalls the frame when
+      // the dynamic cycle reaches dusk.
       light.visible = on;
-      if (!on) {
+      if (!on || this.nightFactor <= 0.03) {
         light.intensity = 0;
         continue;
       }

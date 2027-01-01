@@ -40,7 +40,8 @@ export class HighwaySegment {
     this.farMesh = new THREE.Mesh(kit.farVariants[0], kit.farMaterial);
     this.poolMesh = new THREE.Mesh(kit.lightPoolGeometry, kit.lightPoolMaterial);
     this.poolMesh.renderOrder = 1;
-    this.poolMesh.visible = false;
+    // Kept visible: the shared material opacity fades the pools in at night, and toggling
+    // visibility would compile the material at dusk.
     this.signMesh = new THREE.Mesh(kit.signVariants[0], kit.signMaterial);
     this.billboardMesh = new THREE.Mesh(kit.billboardVariants[0], kit.billboardMaterial);
     this.buildingsMesh = new THREE.Mesh(kit.buildingsVariants[0], kit.buildingMaterial);
@@ -71,9 +72,9 @@ export class HighwaySegment {
     this.applyVariant();
   }
 
-  /** Shows the lamp light pools on the road when night factor is above zero. */
-  setNight(nightFactor: number): void {
-    this.poolMesh.visible = nightFactor > 0.04;
+  /** The lamp pools are faded by the shared light pool material opacity at night. */
+  setNight(_nightFactor: number): void {
+    // Visibility stays on; the kit material opacity follows the night factor.
   }
 
   place(segmentZ: number): void {

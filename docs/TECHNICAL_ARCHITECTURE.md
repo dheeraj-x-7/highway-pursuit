@@ -1,10 +1,11 @@
 # Highway Pursuit — Technical Architecture
 
-Status: Approved technical baseline for V1; driving update noted for Phase 2
-Last updated: 2026-12-31
+Status: Approved technical baseline for V1; driving update noted for Phase 2, collision and performance update for Phase 2.1
+Last updated: 2027-01-01
 
 Phase 2 driving changes are summarized here in Sections 7, 8, 9, 12, 13, 17 and 20, and in
-full in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md).
+full in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md). Phase 2.1 collision response,
+collision feedback and profiling changes are in Sections 12, 13 and 20.
 
 This document describes how Highway Pursuit is built: the layers, the modules, the game loop,
 the data flow and how modules talk to each other. It agrees with `GAME_DESIGN.md` (rules and
@@ -704,31 +705,53 @@ flowchart LR
     E -->|yes| F["Resolve: separate along smallest axis, compute closing speed, emit CollisionEvent"]
 ```
 
-### 12.2 Resolution and damage
+### 12.2 Resolution and damage (Phase 2.1)
 
-No physics engine. A collision is resolved with simple arcade rules:
+No physics engine. SAT runs allocation-free into a reusable result object. Lateral
+penetration is compared with a 1.8 bias so a deep rear-end overlap separates along the road
+instead of popping a car sideways. All values are in `BALANCE.collision`.
 
-1. **Separate** the two boxes along the smallest penetration axis (mostly lateral or
-   longitudinal).
-2. **Compute closing speed** from both vehicles' velocities along the collision normal.
-3. **Resolve velocities:**
-   - Player vs traffic: player speed becomes `min(player.speed, traffic.speed) * (1 − loss)`
-     where `loss` grows with closing speed; player is pushed laterally away from the traffic
-     car's lane center by up to 0.6 m (clamped to road limits).
-   - Player vs police: if player nitro is active and the player is the one moving into the
-     police car (closing speed along normal above a threshold), it is a **nitro ram**: police
-     takes 30–40 health, is pushed away, player loses 10–20% speed, player damage 2–5.
-     Otherwise it is a normal player-police contact: player damage 8–15, both slow slightly,
-     police health −5 to −8, player is pushed away.
-   - Police vs police: separate and slow slightly; no damage (keeps things simple).
+1. **Swept check for fast encounters:** if the current poses do not overlap but the relative
+displacement in the step is above `sweepRelative` (0.7 m), the mid-step poses are tested
+too. Real gameplay closing speeds (player 83 m/s, police 71 m/s) never exceed the box
+length in one step, so the discrete check plus this sweep covers high-speed cases without
+per-object substeps.
+2. **Positional separation every overlapping step** (mass-weighted: player 1250 kg, police
+   1650 kg; 95% of the penetration beyond 0.01 m is removed). The player is pushed along the
+   contact normal (clamped to the road limit) and the police unit is pushed the other way
+   through `PoliceSystem.push()`. This is independent of the event cooldown, so vehicles
+   can never rest inside each other.
+3. **Impulse response** when closing speed along the normal is above 0.5 m/s:
+   `j = (1 + e) * closing / (1/mA + 1/mB)` with restitution 0.22, clamped to at most 8 m/s
+   on the player and 10 m/s on the police. Tangential friction (0.3) is applied at the box
+   corner facing the other car, which gives a bounded yaw kick (`maxYawKick = 0.6 rad/s`,
+   yaw inertia 1400 kg·m²). The player's change is applied through
+   `VehicleBody.applyCollisionImpulse(dvx, dvs, yawKick)`: it converts the world velocity
+   change into the existing speed/slip state, applies the yaw kick with a short 0.22 s
+   raised yaw cap, and adds a decaying visual roll/pitch jolt. An extra speed scrub of
+   3–12% grows with closing speed for both cars.
+   - Player vs traffic keeps the previous arcade rule: player speed becomes
+     `min(player.speed, traffic.speed) * (1 − loss)` (loss grows with closing speed), the
+     player separates along the normal and is nudged sideways up to 0.2 m on a rear hit.
+   - Player vs police: the impulse runs for every solid contact. Damage stays as before:
+     **nitro ram** (nitro active and closing > 1.5 m/s) = police health 30–40, player
+     damage 2–5; otherwise player damage 8–15, police health 5–8. Police always calls
+     `forceRecover()` after a contact.
+   - Police vs police: separate and slow slightly; no damage.
    - Police vs traffic: police health −15 to −25, police speed drops to traffic speed.
-4. **Apply to the player** through `PlayerVehicle.applyHit(damage, pushX, speedFactor)`:
-   - If the mercy timer is active, damage and combo reset are ignored, but separation still
-     applies.
-   - Otherwise reduce damage, reset combo (except nitro ram), start the 0.6 s mercy timer,
-     emit a `player:hit` fact for audio, camera shake and particles.
-5. **Events** are emitted once per contact: the pair is added to a contact set and the event
-   fires only on a new contact (not on every step while touching).
+4. **Police reaction (`PoliceSystem.impact`):** a police unit hit by the player gets a lateral
+   knock velocity (decays with a 0.3 s time constant), a track speed change, a visual yaw
+   kick and a `contactTimer` of 0.85 s. While that timer runs, the AI steers to its own side
+   of the player (`player.x ± (half widths + 0.8 m)`) and caps its speed below the player's
+   when it is behind or alongside, so it cannot drive straight back through the player.
+   After the window the normal state machine (`recovering → pursuing/attacking`) resumes.
+5. **Feedback and damage window:** `BALANCE.collision.contactCooldown` (0.45 s) gates
+   damage, events and effects per player-police pair; the 0.6 s mercy timer still gates
+   damage and combo reset. Impact strength is `0.25 + 0.75 * closing / 22`, clamped to 1
+   (nitro ram at least 0.85). Sparks scale from 4 to 16 particles; camera shake and the
+   directional camera punch scale with strength; the impact audio uses the same strength.
+6. **Apply damage to the player** through `PlayerVehicle.applyHit(damage, 0, 1)` after the
+   physical response; speed comes from the impulse, not from a multiplier.
 
 ### 12.3 Why not a physics engine
 
@@ -736,6 +759,21 @@ With at most 16 vehicles and a 2D box test, the work is well under 0.5 ms per st
 motion is arcade-style anyway: no tire slip models, no body roll physics, no hinges. A physics
 library would add download size, CPU cost and tuning complexity with no gameplay benefit
 (ADR-002).
+
+### 12.4 Collision and frame-cost notes (Phase 2.1)
+
+- `CollisionRules.satOverlap(a, b, out)` writes into caller-owned objects; the collision
+  pass allocates nothing per step.
+- `PerfMonitor` keeps a rolling frame-time distribution (p50/p95/p99/worst and counts over
+  16.7 ms and 33.4 ms) and named section timings (physics, traffic, police, collisions,
+  particles, score, highway, HUD, visuals, camera, audio, render). They are active only
+  with `?debug=perf` (or the dev build) and read with `window.__game.getPerfReport()`.
+- Dynamic time-of-day visuals update at 10 Hz (`SIM.TIME_OF_DAY_REFRESH`) instead of every
+  60 Hz step. `EnvironmentMap` no longer forces a shader rebuild on every palette refresh.
+- Street lamp point lights and the player headlight stay in the scene with zero intensity
+  by day, and the road lamp pools stay visible at zero opacity. A changed light count makes
+  Three.js recompile every material, which caused a 1.4 s frame stall at dusk in dynamic
+  mode; with a fixed light count the same run holds 60 FPS with an 18 ms worst frame.
 
 ---
 
@@ -753,7 +791,7 @@ library would add download size, CPU cost and tuning complexity with no gameplay
 | Base FOV | 60° |
 | FOV at top speed | up to 72° (linear from 100 km/h to 240 km/h) |
 | FOV with nitro | up to 80°, smoothed with a 0.15 s attack and 0.4 s release |
-| Collision shake | 0.25 s decaying positional/rotational noise, scaled by impact strength |
+| Collision shake | 0.25 s decaying positional/rotational noise plus a sideways camera punch, scaled by impact strength and impact direction |
 | Menu camera | Idle low-angle view of the parked car and the road; gentle sway; no shake |
 | Game over | Camera pulls back slightly and slows over 0.6 s |
 | Aspect | Updated on resize; horizontal FOV safety: vertical FOV stays 60° base, so ultra-wide screens see more on the sides |
@@ -1086,6 +1124,12 @@ speed, lateral grip and momentum, drift initiation and recovery, fixed-step stab
 collisions/road boundaries, and non-finite guards. Vehicle and collision tests cover the new
 state, handbrake, rotated player collider and world-velocity closing speed.
 
+Phase 2.1: 17 test files, 127 tests. `VehicleCollision.test.ts` adds 14 physical collision
+tests: head-on, rear-end, side, diagonal/glancing yaw, maximum closing speed, separation,
+velocity and momentum transfer, heading response, police movement/recovery instruction,
+persistent-overlap prevention, mid-step swept detection, non-finite guards, repeated-contact
+stability and damage bounds, and barrier/traffic regression checks.
+
 ---
 
 ## 21. Build and Deployment Architecture
@@ -1154,7 +1198,7 @@ Communication rules:
 
 | Risk / question | Notes | Decision point |
 | --- | --- | --- |
-| Three.js shader compile hitch on first frames | Mitigated with `renderer.compile` during loading; measure in Phase 2 | Phase 2 |
+| Three.js shader compile hitch on first frames | Mitigated with `renderer.compile` during loading; the Phase 2.1 dusk stall from toggling lights is fixed by keeping the light count constant. A first-frame HUD paint stall at run start remains browser-side (engine render is about 2 ms in that frame) | Phase 2 |
 | Material choice for road (Lambert vs Standard) | Decide by measurement in Phase 6 | Phase 6 |
 | Exact hand-over between Traffic and Police avoidance and the player's lane | Tune in Phase 5 | Phase 5 |
 | Touch steering: two buttons vs drag strip | Default two buttons; test feel in Phase 8; the `TouchSource` interface hides the choice | Phase 8 |

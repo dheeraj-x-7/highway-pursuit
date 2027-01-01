@@ -48,6 +48,7 @@ export class GameLoop {
     let delta = (now - this.lastTime) / 1000;
     this.lastTime = now;
     if (!(delta > 0)) delta = 0;
+    const frameDeltaMs = delta * 1000;
     if (delta > SIM.MAX_FRAME_DELTA) delta = SIM.MAX_FRAME_DELTA;
 
     this.accumulator += delta;
@@ -60,6 +61,6 @@ export class GameLoop {
     if (steps === SIM.MAX_STEPS_PER_FRAME) this.accumulator = 0;
 
     const alpha = clamp(this.accumulator / SIM.FIXED_DT, 0, 1);
-    this.callbacks.renderFrame(alpha, delta * 1000);
+    this.callbacks.renderFrame(alpha, frameDeltaMs);
   }
 }

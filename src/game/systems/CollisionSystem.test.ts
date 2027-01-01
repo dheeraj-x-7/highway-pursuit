@@ -49,6 +49,7 @@ interface FakePolice extends CollisionPolice {
   pushCalls: Array<[number, number, number]>;
   speedCalls: number[];
   recoverCalls: number[];
+  impactCalls: Array<[number, number, number, number, number]>;
   disabledOnNextHit: boolean;
 }
 
@@ -59,6 +60,7 @@ function fakePolice(bus: EventBus, views: PoliceContactView[]): FakePolice {
     pushCalls: [],
     speedCalls: [],
     recoverCalls: [],
+    impactCalls: [],
     disabledOnNextHit: false,
     damage(_index, amount) {
       fake.damageCalls.push(amount);
@@ -82,6 +84,11 @@ function fakePolice(bus: EventBus, views: PoliceContactView[]): FakePolice {
     },
     forceRecover(index) {
       fake.recoverCalls.push(index);
+    },
+    impact(index, dvx, dvs, yawKick, playerX) {
+      fake.impactCalls.push([index, dvx, dvs, yawKick, playerX]);
+      const view = fake.views[index];
+      view.speed = Math.max(0, view.speed + dvs);
     },
   };
   return fake;
@@ -174,8 +181,12 @@ describe('CollisionSystem player vs police', () => {
     expect(policeFake.recoverCalls).toEqual([0]);
     expect(player.damage).toBeGreaterThanOrEqual(100 - BALANCE.damage.policeRamMax);
     expect(player.damage).toBeLessThanOrEqual(100 - BALANCE.damage.policeRamMin);
+    // The ram transfers momentum and scrubs speed, but the player keeps moving.
     expect(player.body.speed).toBeLessThan(80);
-    expect(player.body.speed).toBeGreaterThanOrEqual(80 * (1 - BALANCE.damage.policeRamSpeedLossMax));
+    expect(player.body.speed).toBeGreaterThan(50);
+    expect(policeFake.impactCalls).toHaveLength(1);
+    // The rammed police ahead is shoved forward by the hit.
+    expect(policeFake.impactCalls[0][2]).toBeGreaterThan(0);
     const hit = events.find((e) => e.name === 'playerHit')!.payload as GameplayEvents['playerHit'];
     expect(hit.kind).toBe('nitroRam');
   });

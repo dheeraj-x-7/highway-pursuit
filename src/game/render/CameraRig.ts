@@ -25,6 +25,8 @@ export class CameraRig {
   private shakeTime = 0;
   private shakeDuration = 0;
   private shakeStrength = 0;
+  /** Sideways push direction (-1..1) for the collision camera punch. */
+  private shakePunchDir = 0;
   private chaseInitialized = false;
   private chaseYaw = 0;
   private readonly lookTarget = new THREE.Vector3();
@@ -39,11 +41,12 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
   }
 
-  shake(strength: number): void {
+  shake(strength: number, punchDir = 0): void {
     if (strength <= 0) return;
     this.shakeStrength = Math.max(this.shakeStrength, clamp(strength, 0, 1.4));
     this.shakeDuration = CAMERA.shakeDuration;
     this.shakeTime = CAMERA.shakeDuration;
+    this.shakePunchDir = clamp(punchDir, -1, 1);
   }
 
   resetFov(value = CAMERA.baseFov): void {
@@ -163,7 +166,12 @@ export class CameraRig {
       shakeX = Math.sin(t * 87) * amount;
       shakeY = Math.sin(t * 61 + 1.3) * amount * 0.7;
       shakeLookX = Math.sin(t * 53 + 0.4) * amount * 0.12;
-      if (this.shakeTime === 0) this.shakeStrength = 0;
+      // A brief sideways push in the impact direction that fades with the shake.
+      shakeX += this.shakePunchDir * this.shakeStrength * fade * CAMERA.shakePunch * reduced;
+      if (this.shakeTime === 0) {
+        this.shakeStrength = 0;
+        this.shakePunchDir = 0;
+      }
     }
 
     this.camera.position.x += shakeX;

@@ -123,6 +123,8 @@ export const CAMERA = {
   speedPullBack: 0.45,
   shakeDuration: 0.25,
   shakeAmount: 0.35,
+  /** Sideways camera push (m) for a full-strength collision, in the impact direction. */
+  shakePunch: 0.18,
   gameOverPullBack: 2.0,
   gameOverHeight: 0.5,
   menuPosition: { x: -3.1, y: 1.5, z: 5.8 },

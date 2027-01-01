@@ -18,6 +18,9 @@ export interface VehicleVisualState {
   lateralVelocity?: number;
   lateralAccel?: number;
   longitudinalAccel?: number;
+  /** Short-lived visual jolt (radians) from a collision impact. */
+  impactRoll?: number;
+  impactPitch?: number;
 }
 
 /** Shared visual interface for the player car (procedural fallback or loaded GLB). */
@@ -150,11 +153,11 @@ export class VehicleVisual {
     const speedRatio = clamp(state.speed / HANDLING.maxSpeed, 0, 1.2);
     // Body roll leans outward in a turn; braking dips the nose; throttle lifts it.
     const targetRoll =
-      state.lateralAccel !== undefined
+      (state.lateralAccel !== undefined
         ? clamp(state.lateralAccel / HANDLING.maxLateralAccel, -1, 1) * 0.06
-        : state.steer * 0.065 * Math.min(1, speedRatio);
+        : state.steer * 0.065 * Math.min(1, speedRatio)) + (state.impactRoll ?? 0);
     const targetPitch =
-      state.longitudinalAccel !== undefined
+      (state.longitudinalAccel !== undefined
         ? state.longitudinalAccel >= 0
           ? clamp(state.longitudinalAccel / HANDLING.acceleration, 0, 1) * 0.028
           : clamp(state.longitudinalAccel / HANDLING.braking, -1, 0) * 0.05
@@ -164,7 +167,7 @@ export class VehicleVisual {
             ? -0.05
             : state.throttle > 0
               ? 0.018
-              : 0;
+              : 0) + (state.impactPitch ?? 0);
     this.roll = approachExp(this.roll, targetRoll, dt, 0.09);
     this.pitch = approachExp(this.pitch, targetPitch, dt, 0.12);
     this.yaw = approachExp(this.yaw, 0, dt, 0.1);

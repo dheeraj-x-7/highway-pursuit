@@ -27,6 +27,7 @@ export class AdaptiveResolution {
   private upgradePauseUntil = 0;
   private recentDowngrades: number[] = [];
   private wasEnabled = false;
+  private readonly result: AdaptiveSampleResult = { scaleChanged: false, qualityStepDown: false };
 
   constructor(config: GraphicsProfileConfig, isTouch: boolean) {
     this.config = config;
@@ -56,7 +57,9 @@ export class AdaptiveResolution {
    * Record one rendered frame. Call once per animation frame while the simulation is active.
    */
   sample(frameMs: number, dtSeconds: number, enabled: boolean): AdaptiveSampleResult {
-    const result: AdaptiveSampleResult = { scaleChanged: false, qualityStepDown: false };
+    const result = this.result;
+    result.scaleChanged = false;
+    result.qualityStepDown = false;
     if (!enabled) {
       this.wasEnabled = false;
       return result;

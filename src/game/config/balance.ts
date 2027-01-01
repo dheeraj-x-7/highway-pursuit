@@ -4,6 +4,8 @@ import type { GraphicsProfile } from '../../shared/types';
 export const SIM = {
   FIXED_DT: 1 / 60,
   MAX_STEPS_PER_FRAME: 5,
+  /** Dynamic time-of-day visuals update at 10 Hz instead of every 60 Hz step. */
+  TIME_OF_DAY_REFRESH: 0.1,
   MAX_FRAME_DELTA: 0.1,
   HUD_PUBLISH_STEP_INTERVAL: 4,
   PERF_PUBLISH_INTERVAL: 0.25,
@@ -121,6 +123,34 @@ export const BALANCE = {
     policeRamHealthMax: 40,
     playerPushMax: 0.8,
     closingSpeedForMax: 22,
+  },
+  collision: {
+    // Arcade vehicle-to-vehicle response. Masses are in kg, the rest are SI units.
+    playerMass: 1250,
+    policeMass: 1650,
+    restitution: 0.22,
+    friction: 0.3,
+    // Share of the penetration removed per step, with the rest resolved on later steps.
+    separationPercent: 0.95,
+    separationSlop: 0.01,
+    maxPlayerImpulse: 8,
+    maxPoliceImpulse: 10,
+    // Effective yaw inertia and cap for the heading response of an angled impact.
+    yawInertia: 1400,
+    maxYawKick: 0.6,
+    minClosingSpeed: 0.5,
+    // Seconds between damage/event impacts for the same player-police pair.
+    contactCooldown: 0.45,
+    // Seconds during which police AI steers away and does not close on the player.
+    policeAiCooldown: 0.85,
+    // Relative displacement per step (m) that enables the mid-step swept check.
+    sweepRelative: 0.7,
+    // Lateral velocity decay time for a knocked police car (s).
+    policeKnockDecay: 0.3,
+    sparksMin: 4,
+    sparksMax: 16,
+    impactScrubMin: 0.03,
+    impactScrubMax: 0.12,
   },
   traffic: {
     poolSize: 12,

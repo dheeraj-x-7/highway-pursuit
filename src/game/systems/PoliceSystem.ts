@@ -41,6 +41,9 @@ export interface PoliceContactView {
   state: PoliceState;
   x: number;
   s: number;
+  /** Previous simulated position, used for the high-speed swept check. */
+  prevX?: number;
+  prevS?: number;
   halfW: number;
   halfL: number;
   speed: number;
@@ -79,6 +82,12 @@ interface PoliceUnit {
   lastAimX: number;
   /** Smoothed lateral velocity, used only for the visual yaw during lane changes. */
   visualYaw: number;
+  /** Lateral knock velocity from a collision (m/s), decays after the hit. */
+  knockVx: number;
+  /** Heading kick from a collision (radians/s, positive = right), decays after the hit. */
+  yawKick: number;
+  /** Seconds left in which AI steers away and does not close on the player. */
+  contactTimer: number;
   attackKind: 'rear' | 'side';
   sideSign: 1 | -1;
   slotDelay: number;
@@ -158,6 +167,9 @@ export class PoliceSystem {
         laneTargetX: 0,
         lastAimX: 0,
         visualYaw: 0,
+        knockVx: 0,
+        yawKick: 0,
+        contactTimer: 0,
         attackKind: 'rear',
         sideSign: 1,
         slotDelay: 0,
@@ -233,6 +245,9 @@ export class PoliceSystem {
       unit.state = 'spawning';
       unit.lastAimX = unit.body.x;
       unit.visualYaw = 0;
+      unit.knockVx = 0;
+      unit.yawKick = 0;
+      unit.contactTimer = 0;
       unit.handle.visual.root.visible = false;
       unit.handle.visual.root.rotation.set(0, 0, 0);
       unit.handle.visual.reset();
@@ -297,6 +312,7 @@ export class PoliceSystem {
 
       unit.stateTimer += dt;
       unit.invulnerableTimer = Math.max(0, unit.invulnerableTimer - dt);
+      unit.contactTimer = Math.max(0, unit.contactTimer - dt);
       const gap = player.s - b.s;
 
       if (isLostContact(unit.state, gap)) {
@@ -376,6 +392,15 @@ export class PoliceSystem {
       }
       targetSpeed = Math.min(targetSpeed, brakeTo);
 
+      // Right after an impact the unit steers to its own side of the player and holds back,
+      // so the AI never drives it straight back inside the player car.
+      if (unit.contactTimer > 0 && unit.state !== 'spawning') {
+        const away = b.x >= player.x ? 1 : -1;
+        const sep = player.halfW + BALANCE.police.width / 2 + 0.8;
+        targetX = clamp(player.x + away * sep, -ROAD_LIMIT + 0.3, ROAD_LIMIT - 0.3);
+        if (gap > -4) targetSpeed = Math.min(targetSpeed, Math.max(0, player.speed - 1));
+      }
+
       // Count a lane change when the lateral aim switches to a new lane (>= 1.5 m jump).
       if (Math.abs(targetX - unit.lastAimX) > 1.5 && Math.abs(b.x - targetX) > 0.6) {
         this.debugLaneChanges++;
@@ -391,6 +416,18 @@ export class PoliceSystem {
         b.speed = Math.max(targetSpeed, b.speed - p.braking * dt);
       }
       b.s += b.speed * dt;
+
+      // Collision knock: lateral velocity and yaw kick decay over a few tenths of a second.
+      const c = BALANCE.collision;
+      if (unit.knockVx !== 0) {
+        b.x = clamp(b.x + unit.knockVx * dt, -ROAD_LIMIT, ROAD_LIMIT);
+        unit.knockVx *= Math.exp(-dt / c.policeKnockDecay);
+        if (Math.abs(unit.knockVx) < 0.05) unit.knockVx = 0;
+      }
+      if (unit.yawKick !== 0) {
+        unit.yawKick *= Math.exp(-dt / 0.18);
+        if (Math.abs(unit.yawKick) < 0.01) unit.yawKick = 0;
+      }
 
       if (dt > 0) {
         const lateralSpeed = (b.x - prevX) / dt;
@@ -450,6 +487,25 @@ export class PoliceSystem {
     unit.view.speed = unit.body.speed;
   }
 
+  /**
+   * Applies a collision impulse to a police unit: world lateral kick, track speed change,
+   * heading kick and a short AI separation window away from the player.
+   */
+  impact(index: number, dvx: number, dvs: number, yawKick: number, playerX: number): void {
+    const unit = this.units[index];
+    if (!unit || !unit.active) return;
+    const c = BALANCE.collision;
+    const b = unit.body;
+    unit.knockVx = clamp(unit.knockVx + (Number.isFinite(dvx) ? dvx : 0), -14, 14);
+    const nextSpeed = b.speed + (Number.isFinite(dvs) ? dvs : 0);
+    b.speed = clamp(nextSpeed, 0, BALANCE.police.topSpeed);
+    unit.yawKick = clamp(unit.yawKick + (Number.isFinite(yawKick) ? yawKick : 0), -1.2, 1.2);
+    unit.contactTimer = c.policeAiCooldown;
+    unit.sideSign = b.x >= playerX ? 1 : -1;
+    unit.view.speed = b.speed;
+    this.syncView(unit);
+  }
+
   /** Called after a contact with the player or traffic: an attack is over. */
   forceRecover(index: number): void {
     const unit = this.units[index];
@@ -475,7 +531,7 @@ export class PoliceSystem {
         unit.handle.blueLight.visible = false;
         unit.handle.setBrake(true);
       } else {
-        root.rotation.y = unit.visualYaw;
+        root.rotation.y = unit.visualYaw - unit.yawKick;
         const red = Math.floor((this.flashTime + unit.index * 0.11) / this.flashPeriod) % 2 === 0;
         unit.handle.redLight.visible = red;
         unit.handle.blueLight.visible = !red;
@@ -653,6 +709,8 @@ export class PoliceSystem {
       unit.active && unit.state !== 'disabled' && unit.invulnerableTimer <= 0;
     unit.view.x = b.x;
     unit.view.s = b.s;
+    unit.view.prevX = b.prevX;
+    unit.view.prevS = b.prevS;
     unit.view.speed = b.speed;
   }
 }

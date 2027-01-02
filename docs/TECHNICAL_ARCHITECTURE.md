@@ -1,12 +1,14 @@
 # Highway Pursuit — Technical Architecture
 
-Status: Approved technical baseline for V1; driving update noted for Phase 2, collision and performance update for Phase 2.1, visual dent update for Phase 2.2
-Last updated: 2027-01-01
+Status: Approved technical baseline for V1; driving update noted for Phase 2, collision and performance update for Phase 2.1, visual dent update for Phase 2.2, open-world update for Phase 3
+Last updated: 2027-01-02
 
 Phase 2 driving changes are summarized here in Sections 7, 8, 9, 12, 13, 17 and 20, and in
 full in [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md). Phase 2.1 collision response,
 collision feedback and profiling changes are in Sections 12, 13 and 20. Phase 2.2 visible dent
-deformation is in Sections 8.1, 12.5, 20, 22 and 23.
+deformation is in Sections 8.1, 12.5, 20, 22 and 23. Phase 3 replaces the endless
+highway with the connected Sikar-inspired open world: see Section 24 and
+[MAP_DESIGN.md](MAP_DESIGN.md).
 
 This document describes how Highway Pursuit is built: the layers, the modules, the game loop,
 the data flow and how modules talk to each other. It agrees with `GAME_DESIGN.md` (rules and
@@ -1214,13 +1216,18 @@ collision-normal-to-local dent event generation.
 | `src/game/render/CameraRig.ts` | Chase camera, FOV, shake | PlayerVehicle, settings |
 | `src/game/render/Lighting.ts`, `SkyDome.ts`, `Materials.ts` | Lights, sky, shared materials | Highway, vehicles |
 | `src/game/render/PerfOverlay.ts` | In-canvas/DOM debug overlay when enabled | PerformanceMonitor |
-| `src/game/world/HighwayManager.ts`, `HighwaySegment.ts`, `SceneryFactory.ts` | Segment pool, recycling, track-to-render placement, scenery variants | Renderer, GameEngine |
-| `src/game/vehicles/VehicleBody.ts` | Arcade motion math | Player, Traffic, Police |
+| `src/game/world/HighwayManager.ts`, `HighwaySegment.ts`, `SceneryFactory.ts` | Legacy V1 endless highway (kept in the repo, no longer wired into `GameEngine`; replaced by `WorldManager`) | — |
+| `src/game/world/WorldManager.ts` | Phase 3 open world: owns the graph, materials, placements, chunk streaming, ground sampling and bounds, render anchor, night state, debug info | GameEngine, Traffic, Police |
+| `src/game/world/roadGraph.ts` | Pure road graph: spline edges, junctions, layer-aware nearest search, Dijkstra routes, validation | sikarMap, Traffic, Police, tests |
+| `src/game/world/sikarMap.ts`, `sikarTerrain.ts` | Sikar-inspired map data: regions, 131 nodes, 181 edges, landmarks, turbines, spawn, destinations, construction narrowing, terrain height | roadGraph, WorldManager, tests |
+| `src/game/world/worldChunks.ts` | Pure 400 m chunk math: coord, key, distance, active/visible/unload sets | WorldManager, tests |
+| `src/game/world/sikarWorldStatic.ts`, `sikarWorldChunks.ts`, `sikarWorldPlacements.ts`, `sikarWorldGeometry.ts`, `sikarWorldMaterials.ts`, `sikarWorldTextures.ts` | Chunk visual builders: terrain, roads, buildings, landmarks, signs, barricades, turbines (rotating rotors), materials and canvas textures | WorldManager |
+| `src/game/vehicles/VehicleBody.ts` | Arcade motion math; optional `BodyBounds` for road-graph lateral limits and construction barricades | Player, Traffic, Police |
 | `src/game/vehicles/PlayerVehicle.ts` | Player state and rules | InputManager, Collision, Score |
 | `src/game/vehicles/VehicleVisual.ts`, `VehicleFactory.ts` | Visual car instances, placeholder or GLB, animations | pools, renderer |
 | `src/game/vehicles/VehicleDent.ts`, `VehicleScars.ts` | Per-instance body vertex deformation, contact-local helpers, pooled scratch detail and exact reset | PlayerConceptVisual, PoliceInterceptorVisual, CollisionSystem, GameEngine |
-| `src/game/systems/TrafficSystem.ts` | Traffic pool, spawning rules, movement | Highway, Director, Collision |
-| `src/game/systems/PoliceSystem.ts`, `PoliceUnit.ts` | Police pool, AI state machine, spawning | Player, Traffic, Director, Collision |
+| `src/game/systems/TrafficSystem.ts` | Traffic pool (sedan, van, truck, auto, bike), graph edge walking in the left-hand lane, junction choice, spawning/despawning around the player | roadGraph, WorldManager, Director, Collision |
+| `src/game/systems/PoliceSystem.ts`, `PoliceUnit.ts` | Police pool, state machine, graph route following (Dijkstra + pure pursuit, layer-aware, traffic avoidance), spawning behind on the graph | roadGraph, Player, Traffic, Director, Collision |
 | `src/game/systems/CollisionSystem.ts` | Broadphase, SAT, resolution rules, contact events | Player, Traffic, Police, Score |
 | `src/game/systems/ScoreSystem.ts` | Score, combo, near misses, takedowns, HUD snapshot, run summary | facts, Player, SaveManager |
 | `src/game/systems/DifficultyDirector.ts` | Pursuit stage, traffic/police targets, tier ramp | Traffic, Police |
@@ -1251,3 +1258,89 @@ Communication rules:
 | Music delivery format (OGG vs WebM/Opus vs MP3) | Safari support matters; pick after testing | Phase 6/7 |
 | Whether `renderer.compile` should include the player car only or all pooled visuals | Measure in Phase 6 | Phase 6 |
 | Dent normal rebuild cost on lower-end devices | Phase 2.2 limits normals to vertices touching moved triangles and inflates bounds once; measured 1.5 ms average / 4 ms max per dent on the reference integrated GPU. Low-profile dent costs and other browsers were not profiled separately | Re-check if a slow device reports collision hitches |
+| Open-world chunk build cost while driving fast | Phase 3 builds at most 2 chunks per 0.2 s update (8 on reset); measured Medium 60 FPS, p99 17.3 ms, worst 18.0 ms at the spawn highway. Long cross-map drives at Low profile and on slower machines were not profiled separately | Re-check if a slow device reports streaming hitches |
+
+---
+
+## 24. Phase 3 Open World (Sikar) Architecture
+
+The endless `HighwayManager` track is replaced in `GameEngine` by `WorldManager`. The
+world is data-driven from a road graph, rendered in streamed chunks, and still uses the
+player-anchored world group, so player physics, camera, collision, audio, UI, day/night,
+profiles, save data and GLBs keep their existing contracts. Full map description, sources
+and uncertainties: [MAP_DESIGN.md](MAP_DESIGN.md).
+
+### 24.1 Road graph (`roadGraph.ts`, `sikarMap.ts`)
+
+- `RoadNetwork` is pure data (no Three.js): nodes `{id, x, s, y, region, name?, junction?}`
+  and edges `{id, from, to, cls, width, lanes, speed, layer, condition, divided, sidewalk,
+  curve?, constructionSide?, noTraffic?, name?}`. Edges are straight lines or quadratic
+  Bézier curves sampled analytically by arc length, so joins at shared nodes are smooth.
+- `nearest(x, s, yNow)` returns the closest edge sample and is **layer-aware**: it scores
+  edges by horizontal distance plus the elevation difference to `yNow`, so a flyover deck
+  at 6.5 m and the ground road below are distinct surfaces for the same `(x, s)`.
+- `findRoute(fromEdge, toEdge)` runs Dijkstra with cost `length × CLASS_ROUTE_COST / speed`
+  and skips dirt / `noTraffic` edges. Traffic and police use it for junction choices and
+  pursuit routes.
+- `sikarMap.ts` defines 131 nodes, 181 edges, 11 region ids, 16 landmarks, 9 wind turbines,
+  the spawn (`PLAYER_SPAWN`) and 16 destinations. `lateralRangeForEdge(edge)` gives the
+  drivable lateral range: road half width plus a class-dependent shoulder, narrowed by one
+  lane on the closed side for `condition: 'construction'` edges.
+
+### 24.2 World manager (`WorldManager.ts`, `worldChunks.ts`, `sikarWorld*.ts`)
+
+- **Static chunk streaming:** the map is split into 400 m square chunks. Each chunk has
+  precomputed geometry/material groups built lazily on first need and cached. Per 0.2 s
+  update at most 2 chunks are built; `reset()` builds up to 8 immediately. Radii are
+  `fogFar + 110` (visible), `fogFar + 200` (load) and `fogFar + 420` (unload); density is
+  0.5 / 0.85 / 1.0 for Low / Medium / High. Chunks hold scenery only; the road graph is
+  always complete.
+- **Ground sampling:** `sampleGround(x, s, yNow, out)` scans graph edges within 48 m,
+  chooses the edge closest in elevation, and fills a reusable `GroundSample` (found,
+  edgeId, roadClass, region, x, s, y, heading, nx, ns, lateral, min, max, width,
+  construction, broken, distance). `toBounds(sample)` converts it to a `BodyBounds` for
+  the player's physics and collision steps.
+- **Render anchor:** `setAnchor(x, s, y)` sets the world group position to
+  `(-x, -y, +s)` after the existing `(x, s, y) → (x, y, -s)` mapping. Traffic and police
+  render positions subtract the interpolated player `(x, s, y)`. Rotor meshes named
+  `turbine-rotor-*` spin in `update()`.
+- **Time of day:** `setNight(factor)` switches solid emissive amber lamp/sign materials
+  and dims signs for the night palette; the existing `Lighting`/`SkyDome`/env-map pipeline
+  is untouched.
+
+### 24.3 Vehicles on the road graph
+
+- **`VehicleBody.driveStep`** accepts an optional `BodyBounds` (`x, s, nx, ns, min, max`).
+  When present, lateral position is measured against the road normal and clamped/bounced
+  at `min`/`max` with a normal-aware impulse (construction barricades, deck parapets).
+  When absent, the legacy ±`BALANCE.road.lateralLimit` path runs unchanged, so old unit
+  tests and behaviour are preserved. `PlayerVehicle.step(dt, input, bounds?)` and
+  `CollisionSystem.setPlayerBounds(bounds | null)` forward the per-step ground bounds.
+- **`TrafficSystem`** keeps 12 pooled slots (4 sedan, 2 van, 2 truck, 3 auto, 1 bike) with
+  weights in `BALANCE.traffic.types`. A slot stores `edgeId`, arc-length progress and lane
+  offset; each step it advances along the edge at its speed, steers to the lane offset
+  (left-hand side, negative right-normal), and on reaching the end picks a random onward
+  edge at the node (avoiding dirt, unfinished lanes and U-turns). Slots spawn ahead or
+  around the player on valid edges and despawn beyond 540 m. Views expose `x, s, y,
+  heading, yaw, vx, vs, edgeId` for collision and rendering. `collectNearMisses` works in
+  the player-heading frame.
+- **`PoliceSystem`** stores a current route (`findRoute`), a route index and a lookahead
+  point for pure-pursuit steering. Routes are recomputed every 0.45–0.7 s or when the
+  player moves more than 28 m from the route target. Each step re-snaps the unit to the
+  road at its current elevation (`unit.y`), follows the route, avoids traffic and keeps
+  the existing state machine, damage, impact, dent, push, slow and recovery APIs. Spawn
+  places units behind the player on the nearest road edge with a lane offset.
+- **No-NaN guarantees:** ground samples and bounds are finite by construction; a unit test
+  drives the player through junctions and flyover ramps, and the browser checks assert
+  finite state after construction driving and at every region.
+
+### 24.4 Debug and test surface
+
+- `GameEngine.getDebugState()` adds `player.odometer`, traffic `y/heading/edgeId` and
+  `world { region, edgeId, groundY, lateral, lateralMin, lateralMax, construction,
+  loadedChunks, visibleChunks, loadedTriangles }` (shown in the `?debug=perf` overlay).
+- Unit tests: `roadGraph.test.ts` (20 tests) and `worldSystems.test.ts` (9 tests). Total
+  suite: 20 files, 170 tests.
+- Production browser checks A–N (hardware WebGL, headless Chrome 1280 × 720): 14/14
+  passed, 60 FPS on Low/Medium/High, p99 ≤ 17.3 ms; results, measurements and screenshots
+  are listed in `MAP_DESIGN.md` §8.

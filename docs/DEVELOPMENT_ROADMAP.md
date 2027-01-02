@@ -1,7 +1,7 @@
 # Highway Pursuit — Development Roadmap
 
-Status: Phase 0 (Planning) — complete and awaiting approval
-Last updated: 2026-12-28
+Status: V1 phases 0–9 complete; post-V1 milestones listed at the end
+Last updated: 2027-01-02
 
 This roadmap splits the build of Highway Pursuit V1 into ten phases (0–9). Each phase has a
 goal, deliverables, tasks and **measurable acceptance criteria**. A phase starts only after
@@ -471,6 +471,37 @@ portals.
 - `docs/`, `AGENTS.md` and `README.md` reflect the final state; the decision log has no open
   contradictions.
 - The user has approved the deployment and any portal submission.
+
+---
+
+## Post-V1 Milestones (completed)
+
+The V1 roadmap above is complete. These milestones were requested and approved after
+V1.0.0 and are tracked here.
+
+| Milestone | Result | Status | Details |
+| --- | --- | --- | --- |
+| Visual and gameplay overhaul | Time of Day (Day/Night/Dynamic), detailed coupe and interceptor, textured highway, police lead/block AI, barrier impacts, damage stages and smoke | Complete | [OVERHAUL_NOTES.md](OVERHAUL_NOTES.md) |
+| Phase 1 | Licensed Pursuit GT player GLB, environment and lighting upgrade, chase camera | Complete | [PHASE1_VISUAL_FOUNDATION.md](PHASE1_VISUAL_FOUNDATION.md) |
+| Phase 1.1 | Licensed police interceptor GLB, alpha-tested foliage, sharper mountains, larger facade atlas | Complete | [PHASE1_VISUAL_FOUNDATION.md](PHASE1_VISUAL_FOUNDATION.md) |
+| Phase 2 | Arcade bicycle-model driving physics, handbrake drift, physics-driven visuals | Complete | [PHASE2_DRIVING_PHYSICS.md](PHASE2_DRIVING_PHYSICS.md) |
+| Phase 2.1 | Solid vehicle collisions, profiling buckets, dusk light-count hitch removed | Complete | README, TECHNICAL_ARCHITECTURE.md §12.4 |
+| Phase 2.2 | Visible localized body dents and scratches on player and police cars | Complete | README, TECHNICAL_ARCHITECTURE.md §12.5 |
+| Phase 3 | Connected Sikar-inspired open world: road graph, regions A–J, landmarks, two flyovers, construction/broken roads, Indian traffic, graph police, streaming, tests and browser verification | Complete (awaiting approval) | [MAP_DESIGN.md](MAP_DESIGN.md) |
+
+### Phase 3 acceptance summary
+
+- **Deliverables:** `WorldManager` with chunk streaming and ground bounds; `roadGraph` with
+  layer-aware nearest search and Dijkstra routes; `sikarMap` with 131 nodes, 181 edges,
+  11 regions, 16 landmarks, 9 wind turbines and 16 destinations; two separate flyovers with
+  connected ground roads; construction and broken roads; traffic and police on the graph;
+  updated `GameEngine`, `VehicleBody`, `PlayerVehicle`, `CollisionSystem`, `TrafficSystem`,
+  `PoliceSystem`, `TrafficFactory`, `balance`; docs and screenshots.
+- **Acceptance checks:** `npm test` 20 files / 170 tests pass (20 `roadGraph.test.ts`, 9
+  `worldSystems.test.ts`); `npm run lint` and `npm run build` pass; production browser
+  checks A–N 14/14 pass on hardware WebGL with 0 console errors; Low/Medium/High all hold
+  60 FPS at the spawn highway (Medium p99 17.3 ms, worst 18.0 ms; 99 draw calls, 536k
+  triangles). Automated verification only; human playtest, touch and other browsers not run.
 
 ---
 

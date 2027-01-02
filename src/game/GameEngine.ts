@@ -56,8 +56,13 @@ import { createPlayerCarVisual } from './vehicles/VehicleFactory';
 import { createPlayerConceptVisual } from './vehicles/PlayerConceptVisual';
 import { dentImpactFromLocalOutward, trackToLocal, type DentImpact } from './vehicles/VehicleDent';
 import { PlayerVehicle } from './vehicles/PlayerVehicle';
+import type { BodyBounds } from './vehicles/VehicleBody';
 import type { PlayerVisual } from './vehicles/VehicleVisual';
-import { HighwayManager } from './world/HighwayManager';
+import {
+  WorldManager,
+  createGroundSample,
+  type GroundSample,
+} from './world/WorldManager';
 
 export function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -84,7 +89,17 @@ export class GameEngine implements GameBridge {
   private readonly envMap: EnvironmentMap;
   private readonly headlight: THREE.SpotLight;
   private readonly blobShadow: BlobShadowKit;
-  private readonly highway: HighwayManager;
+  private readonly world: WorldManager;
+  private readonly ground: GroundSample = createGroundSample();
+  private readonly playerBounds: BodyBounds = {
+    x: 0,
+    s: 0,
+    nx: 1,
+    ns: 0,
+    min: -Infinity,
+    max: Infinity,
+  };
+  private menuGroundY = 0;
   private readonly traffic: TrafficSystem;
   private readonly police: PoliceSystem;
   private readonly particles: ParticleSystem;
@@ -147,7 +162,6 @@ export class GameEngine implements GameBridge {
   private effectiveProfile: GraphicsProfile;
   private loadingElapsed = 0;
   private nextLoadingPublish = 0.1;
-  private menuAnchor = 0;
   private simElapsed = 0;
   private lastAutoStepElapsed = -10;
   private autoQualityStep = 0;
@@ -203,13 +217,21 @@ export class GameEngine implements GameBridge {
     this.sky = new SkyDome(config);
     this.scene.add(this.sky.mesh);
     this.lighting = new Lighting(this.scene, config);
-    this.highway = new HighwayManager(config);
-    this.scene.add(this.highway.group);
-    this.highway.reset(0);
-    this.traffic = new TrafficSystem(new Rng(seedFromNow()), config, this.blobShadow);
+    this.world = new WorldManager(config);
+    this.scene.add(this.world.group);
+    this.menuGroundY = this.world.sampleGround(this.world.spawn.x, this.world.spawn.s, 0).y;
+    this.world.reset(this.world.spawn.x, this.world.spawn.s, this.menuGroundY);
+    this.traffic = new TrafficSystem(
+      new Rng(seedFromNow()),
+      config,
+      this.blobShadow,
+      this.world.network,
+    );
     this.scene.add(this.traffic.group);
 
     this.player = new PlayerVehicle();
+    this.player.reset(this.world.spawn.x, this.world.spawn.s, this.world.spawn.heading);
+    this.world.sampleGround(this.world.spawn.x, this.world.spawn.s, 0, this.ground);
     this.playerVisual = createPlayerCarVisual(this.blobShadow).visual;
     this.scene.add(this.playerVisual.root);
     // White-warm headlight cone on the road ahead; intensity follows the night factor.
@@ -226,6 +248,7 @@ export class GameEngine implements GameBridge {
       this.eventBus,
       config,
       this.blobShadow,
+      this.world.network,
     );
     this.scene.add(this.police.group);
     this.particles = new ParticleSystem(this.scene, new Rng(seedFromNow()), config);
@@ -270,7 +293,7 @@ export class GameEngine implements GameBridge {
     this.applyTimeOfDay(true);
     this.publish({
       phase: 'loading',
-      loading: { progress: 0.08, label: 'Building highway...' },
+      loading: { progress: 0.08, label: 'Building Sikar...' },
     });
     this.loadPlayerModel();
     this.loop.start();
@@ -498,6 +521,7 @@ export class GameEngine implements GameBridge {
       nitroActive: boolean;
       damage: number;
       visual: 'procedural' | 'gltf';
+      odometer: number;
     };
     traffic: Array<{
       active: boolean;
@@ -507,6 +531,9 @@ export class GameEngine implements GameBridge {
       speed: number;
       contacted: boolean;
       counted: boolean;
+      y: number;
+      heading: number;
+      edgeId: string | null;
     }>;
     police: Array<{
       index: number;
@@ -524,8 +551,19 @@ export class GameEngine implements GameBridge {
       damageStage: string;
       nearestPoliceM: number | null;
       policeVisual: 'procedural' | 'gltf';
+      region: string;
+      edgeId: string | null;
+      groundY: number;
+      lateral: number;
+      lateralMin: number;
+      lateralMax: number;
+      construction: boolean;
+      loadedChunks: number;
+      visibleChunks: number;
+      loadedTriangles: number;
     };
   } {
+    const worldInfo = this.world.getDebugInfo();
     return {
       player: {
         x: this.player.body.x,
@@ -541,6 +579,7 @@ export class GameEngine implements GameBridge {
         nitroActive: this.player.nitroActive,
         damage: this.player.damage,
         visual: this.playerVisualKind,
+        odometer: this.player.odometer,
       },
       traffic: this.traffic.views.map((v) => ({
         active: v.active,
@@ -550,6 +589,9 @@ export class GameEngine implements GameBridge {
         speed: v.speed,
         contacted: v.contacted,
         counted: v.counted,
+        y: v.y ?? 0,
+        heading: v.heading ?? 0,
+        edgeId: v.edgeId ?? null,
       })),
       police: this.police.views.map((v) => ({
         index: v.index,
@@ -567,6 +609,16 @@ export class GameEngine implements GameBridge {
         damageStage: damageStage(this.player.damage),
         nearestPoliceM: this.police.nearestGap(this.player.body.s),
         policeVisual: this.policeVisualKind,
+        region: worldInfo.playerRegion,
+        edgeId: this.ground.edgeId,
+        groundY: this.ground.y,
+        lateral: this.ground.lateral,
+        lateralMin: this.ground.min,
+        lateralMax: this.ground.max,
+        construction: this.ground.construction,
+        loadedChunks: worldInfo.loadedChunks,
+        visibleChunks: worldInfo.visibleChunks,
+        loadedTriangles: worldInfo.chunkTriangles + worldInfo.staticTriangles,
       },
     };
   }
@@ -591,7 +643,7 @@ export class GameEngine implements GameBridge {
     this.traffic.dispose();
     this.playerVisual.dispose();
     this.blobShadow.dispose();
-    this.highway.dispose();
+    this.world.dispose();
     this.sky.dispose();
     this.lighting.dispose();
     this.envMap.dispose();
@@ -623,9 +675,8 @@ export class GameEngine implements GameBridge {
       }
     }
     if (phase === 'menu') {
-      // Idle menu: the player car cruises while the highway scrolls under the idle camera.
-      this.menuAnchor += 40 * dt;
-      this.highway.update(this.menuAnchor);
+      // Idle menu: the world sits at the safe spawn while turbines and chunks animate.
+      this.world.update(this.world.spawn.x, this.world.spawn.s, this.menuGroundY, dt);
       this.simElapsed += dt;
     } else if (phase === 'countdown') {
       this.stepCountdown(dt);
@@ -714,26 +765,34 @@ export class GameEngine implements GameBridge {
     let mark = prof ? performance.now() : 0;
     const body = this.player.body;
     const previousPlayerS = body.s;
-    const result = this.player.step(simDt, this.currentInput);
+    const previousPlayerX = body.x;
+    this.world.sampleGround(body.x, body.s, this.ground.y, this.ground);
+    const bounds = WorldManager.toBounds(this.ground, this.playerBounds);
+    const result = this.player.step(simDt, this.currentInput, bounds);
     if (result.barrierHit) {
       const hit = result.barrierHit;
       const side = hit.side;
+      const g = this.ground;
+      const wallRange = side === 1 ? g.max - g.lateral : g.lateral - g.min;
+      const wallDist = Math.max(0, Number.isFinite(wallRange) ? wallRange : 0);
+      const relX = side * g.nx * wallDist;
+      const relS = side * g.ns * wallDist;
       this.eventBus.emit('playerHit', {
         kind: 'barrier',
         strength: hit.strength,
-        x: side * BALANCE.road.lateralLimit,
-        z: 0.4,
+        x: body.x + relX,
+        z: -relS,
         damaged: true,
         damage: hit.damage,
       });
       this.eventBus.emit('collisionSparks', {
-        x: side * (BALANCE.road.lateralLimit + 0.15),
-        z: 0.6,
+        x: body.x + relX + side * g.nx * 0.15,
+        z: -relS - side * g.ns * 0.15 + 0.2,
         count: 10 + Math.round(8 * hit.strength),
         strength: hit.strength,
       });
       // A hard barrier hit dents the body side facing the rail, in car-local space.
-      const barrierLocal = trackToLocal(side * BALANCE.road.lateralLimit - body.x, 0, body.heading);
+      const barrierLocal = trackToLocal(relX, relS, body.heading);
       const barrierDent = dentImpactFromLocalOutward(
         barrierLocal.x,
         barrierLocal.z,
@@ -776,9 +835,13 @@ export class GameEngine implements GameBridge {
       mark = now;
     }
 
+    // Refresh the road sample after the player moves so bounds and elevation follow the road.
+    this.world.sampleGround(body.x, body.s, this.ground.y, this.ground);
+    const boundsNow = WorldManager.toBounds(this.ground, this.playerBounds);
+    this.collisions.setPlayerBounds(boundsNow);
     const profile = GRAPHICS_PROFILES[this.effectiveProfile];
-    const targets = this.director.step(simDt, body.s, profile.maxTraffic, profile.maxPolice);
-    this.traffic.step(simDt, body.s, targets.trafficTarget);
+    const targets = this.director.step(simDt, this.player.odometer, profile.maxTraffic, profile.maxPolice);
+    this.traffic.step(simDt, body.x, body.s, body.heading, targets.trafficTarget);
     if (prof) {
       const now = performance.now();
       this.perfMonitor.addBucket('traffic', now - mark);
@@ -790,6 +853,7 @@ export class GameEngine implements GameBridge {
     this.playerView.speed = Math.max(0, body.speed);
     this.playerView.heading = body.heading;
     this.playerView.nitroActive = this.player.nitroActive;
+    this.playerView.y = this.ground.y;
     this.police.step(
       simDt,
       this.playerView,
@@ -810,15 +874,17 @@ export class GameEngine implements GameBridge {
     }
     if (!wasEnding) {
       this.traffic.collectNearMisses(
+        previousPlayerX,
         previousPlayerS,
-        body.s,
         body.x,
+        body.s,
+        body.heading,
         BALANCE.player.width / 2,
-        body.trackSpeed,
+        body.groundSpeed,
         this.handleNearMiss,
       );
     }
-    this.score.update(simDt, body.s, this.player);
+    this.score.update(simDt, this.player.odometer, this.player);
     if (prof) {
       const now = performance.now();
       this.perfMonitor.addBucket('score', now - mark);
@@ -826,7 +892,7 @@ export class GameEngine implements GameBridge {
     }
     this.particles.updateAmbient({
       dt: simDt,
-      playerX: body.x,
+      playerX: 0,
       playerSpeed: body.groundSpeed,
       slip: Math.abs(body.lateralVelocity),
       handbrake: this.currentInput.handbrake,
@@ -844,7 +910,8 @@ export class GameEngine implements GameBridge {
       this.perfMonitor.addBucket('particles', now - mark);
       mark = now;
     }
-    this.highway.update(body.s);
+    this.world.sampleGround(body.x, body.s, this.ground.y, this.ground);
+    this.world.update(body.x, body.s, this.ground.y, simDt);
     if (prof) {
       const now = performance.now();
       this.perfMonitor.addBucket('highway', now - mark);
@@ -940,11 +1007,13 @@ export class GameEngine implements GameBridge {
   private readonly handleCollisionSparksEvent = (
     event: GameplayEvents['collisionSparks'],
   ): void => {
-    this.particles.emitSparks(event.x, event.z, event.count, event.strength);
+    const relX = event.x - this.player.body.x;
+    this.particles.emitSparks(relX, event.z, event.count, event.strength);
   };
 
   private readonly handleTakedownEvent = (event: GameplayEvents['takedown']): void => {
-    this.particles.emitTakedown(event.x, event.z);
+    const relX = event.x - this.player.body.x;
+    this.particles.emitTakedown(relX, event.z);
   };
 
   private readonly handleNearMissEvent = (event: GameplayEvents['nearMiss']): void => {
@@ -955,7 +1024,7 @@ export class GameEngine implements GameBridge {
     const body = this.player.body;
     return {
       speedKmh: Math.round(msToKmh(body.groundSpeed)),
-      distanceM: body.s,
+      distanceM: this.player.odometer,
       score: Math.floor(this.score.score),
       combo: this.score.combo,
       comboTimeRatio: this.score.comboTimerRatio,
@@ -986,7 +1055,6 @@ export class GameEngine implements GameBridge {
     this.slowMoTimer = 0;
     this.gameOverBlend = 0;
     this.hudStepCounter = 0;
-    this.menuAnchor = 0;
     this.timeOfDayAccumulator = 0;
     this.countdownTimer = 0;
     this.goCaptionTimer = 0;
@@ -999,7 +1067,9 @@ export class GameEngine implements GameBridge {
     this.collisions.reset();
     this.score.reset();
     this.particles.reset();
-    this.highway.reset(0);
+    this.world.reset(this.world.spawn.x, this.world.spawn.s, this.menuGroundY);
+    this.world.sampleGround(this.world.spawn.x, this.world.spawn.s, this.menuGroundY, this.ground);
+    this.collisions.setPlayerBounds(null);
     this.playerVisual.reset();
     this.input.clearAll();
     this.currentInput.steer = 0;
@@ -1010,7 +1080,7 @@ export class GameEngine implements GameBridge {
   }
 
   private beginRun(): void {
-    this.player.reset();
+    this.player.reset(this.world.spawn.x, this.world.spawn.s, this.world.spawn.heading);
     this.resetRunState();
     this.countdownTimer = BALANCE.run.countdownSeconds;
     this.publish({ phase: 'countdown', hud: null, runSummary: null, notice: null });
@@ -1023,7 +1093,7 @@ export class GameEngine implements GameBridge {
   }
 
   private enterMenu(): void {
-    this.player.reset();
+    this.player.reset(this.world.spawn.x, this.world.spawn.s, this.world.spawn.heading);
     this.resetRunState();
     this.audio.setPaused(false);
     this.rig.snapToMenu();
@@ -1052,19 +1122,22 @@ export class GameEngine implements GameBridge {
     let mark = prof ? performance.now() : 0;
     const body = this.player.body;
     const interpolatedX = lerp(body.prevX, body.x, alpha);
+    const interpolatedS = lerp(body.prevS, body.s, alpha);
     const interpolatedHeading = lerpAngle(body.prevHeading, body.heading, alpha);
+    const playerY = this.ground.y;
 
     let cameraState: CameraState;
     if (inRun) {
       const active = phase === 'playing';
       const visualSpeed = active ? body.speed : 0;
+      this.world.setAnchor(interpolatedX, interpolatedS, playerY);
       this.gameOverBlend = approachExp(
         this.gameOverBlend,
         phase === 'gameover' ? 1 : 0,
         dtSec,
         0.25,
       );
-      this.playerVisual.update(dtSec, alpha, body.prevX, body.x, {
+      this.playerVisual.update(dtSec, alpha, 0, 0, {
         speed: visualSpeed,
         steer: active ? this.currentInput.steer : 0,
         throttle: active ? this.currentInput.throttle : 0,
@@ -1080,15 +1153,15 @@ export class GameEngine implements GameBridge {
         impactRoll: body.impactRoll,
         impactPitch: body.impactPitch,
       });
-      this.traffic.render(alpha, body.s);
-      this.police.render(alpha, body.s, dtSec);
+      this.traffic.render(alpha, interpolatedX, interpolatedS, playerY);
+      this.police.render(alpha, interpolatedX, interpolatedS, playerY, dtSec);
       const velocityAngle =
         body.speed > 1.5 && body.groundSpeed > 2
           ? Math.atan2(body.worldVx, body.worldVs)
           : interpolatedHeading;
       cameraState = {
         mode: phase === 'gameover' ? 'gameover' : 'chase',
-        playerX: interpolatedX,
+        playerX: 0,
         heading: interpolatedHeading,
         velocityAngle,
         speed: active ? body.groundSpeed : 0,
@@ -1219,8 +1292,7 @@ export class GameEngine implements GameBridge {
     if (this.loadingElapsed >= total && this.assetsSettled) {
       this.renderer.webgl.compile(this.scene, this.rig.camera);
       this.rig.snapToMenu();
-      this.menuAnchor = 0;
-      this.highway.reset(0);
+      this.world.reset(this.world.spawn.x, this.world.spawn.s, this.menuGroundY);
       this.publish({ phase: 'menu', loading: { progress: 1, label: 'Ready' } });
       return;
     }
@@ -1233,7 +1305,7 @@ export class GameEngine implements GameBridge {
         label = 'Loading vehicles...';
       } else {
         progress = 0.9 + waitT * 0.09;
-        label = waitT < 0.5 ? 'Building highway...' : 'Painting the sunset...';
+        label = waitT < 0.5 ? 'Building Sikar...' : 'Painting the sunset...';
       }
       this.nextLoadingPublish = this.loadingElapsed + 0.1;
       this.publish({ loading: { progress: round(Math.min(1, progress), 2), label } });
@@ -1280,7 +1352,7 @@ export class GameEngine implements GameBridge {
     this.renderer.applyProfile(config);
     this.sky.applyProfile(config);
     this.lighting.applyProfile(config);
-    this.highway.applyProfile(config);
+    this.world.applyProfile(config);
     this.traffic.applyProfile(config);
     this.police.applyProfile(config);
     this.particles.applyProfile(config);
@@ -1340,7 +1412,7 @@ export class GameEngine implements GameBridge {
     let nearestX = 0;
     for (const view of this.police.views) {
       if (!view.active) continue;
-      const distance = Math.abs(view.s - body.s);
+      const distance = Math.hypot(view.x - body.x, view.s - body.s);
       if (nearestDistance === null || distance < nearestDistance) {
         nearestDistance = distance;
         nearestX = view.x - body.x;
@@ -1383,7 +1455,7 @@ export class GameEngine implements GameBridge {
     this.envMap.update(this.scene, palette, force);
     const night = palette.nightFactor;
     this.nightFactor = night;
-    this.highway.setNight(night);
+    this.world.setNight(night);
     this.police.setNight(night);
     this.traffic.setNight(night);
     this.playerVisual.setNight(night);

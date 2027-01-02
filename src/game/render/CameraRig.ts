@@ -15,6 +15,8 @@ export interface CameraState {
   nitroActive: boolean;
   gameOverBlend: number;
   reducedMotion: boolean;
+  /** Road elevation under the player in meters (0 on the old flat highway). */
+  playerY?: number;
 }
 
 export class CameraRig {
@@ -108,8 +110,9 @@ export class CameraRig {
       1,
     );
     const back = CAMERA.positionBack + speedT * CAMERA.speedPullBack + state.gameOverBlend * CAMERA.gameOverPullBack;
-    const desiredY = CAMERA.positionHeight;
-    const lookY = CAMERA.lookHeight;
+    const elevation = state.playerY ?? 0;
+    const desiredY = elevation + CAMERA.positionHeight;
+    const lookY = elevation + CAMERA.lookHeight;
 
     if (!this.chaseInitialized) {
       this.chaseInitialized = true;

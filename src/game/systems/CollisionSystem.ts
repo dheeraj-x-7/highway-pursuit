@@ -3,6 +3,7 @@ import type { EventBus } from '../core/EventBus';
 import { clamp } from '../core/math';
 import type { Rng } from '../core/Rng';
 import type { PlayerVehicle } from '../vehicles/PlayerVehicle';
+import type { BodyBounds, VehicleBody } from '../vehicles/VehicleBody';
 import { dentImpactFromOutward, type DentImpact } from '../vehicles/VehicleDent';
 import {
   closingSpeed,
@@ -63,6 +64,13 @@ export class CollisionSystem {
   private readonly pPoliceCooldowns = new Float32Array(POLICE_POOL);
   private readonly policeTrafficFlags = new Uint8Array(POLICE_POOL * TRAFFIC_POOL);
   private readonly policeColliderScratch: Collider = { x: 0, s: 0, halfW: 0, halfL: 0, yaw: 0 };
+  /** Road-bound frame for the player in open-world mode; null keeps the legacy rail clamp. */
+  private playerBounds: BodyBounds | null = null;
+
+  /** Sets the player's current road bounds (open world) or null for the legacy highway. */
+  setPlayerBounds(bounds: BodyBounds | null): void {
+    this.playerBounds = bounds;
+  }
 
   constructor(bus: EventBus, rng: Rng, traffic: CollisionTraffic, police: CollisionPolice) {
     this.bus = bus;
@@ -116,7 +124,7 @@ export class CollisionSystem {
         this.pTrafficFlags[tv.index] = 0;
         continue;
       }
-      this.setOther(tv.x, tv.s, tv.halfW, tv.halfL);
+      this.setOther(tv.x, tv.s, tv.halfW, tv.halfL, tv.yaw ?? 0);
       const hit = satOverlap(this.playerCollider, this.otherCollider, this.hit);
       if (!hit) {
         this.pTrafficFlags[tv.index] = 0;
@@ -125,7 +133,12 @@ export class CollisionSystem {
       tv.contacted = true;
 
       // Separate the player every overlapping step so traffic never rests inside the car.
-      if (Math.abs(hit.nx) >= Math.abs(hit.ns)) {
+      const bounds = this.playerBounds;
+      if (bounds) {
+        body.x += hit.nx * (hit.depth + 0.02);
+        body.s += hit.ns * (hit.depth + 0.02);
+        clampBodyToBounds(body, bounds);
+      } else if (Math.abs(hit.nx) >= Math.abs(hit.ns)) {
         body.x = clamp(body.x + hit.nx * (hit.depth + 0.02), -limit, limit);
       } else {
         body.s += hit.ns * (hit.depth + 0.02);
@@ -136,23 +149,26 @@ export class CollisionSystem {
       if (this.pTrafficFlags[tv.index]) continue;
       this.pTrafficFlags[tv.index] = 1;
 
-      const closing = Math.max(
-        0,
-        closingSpeed(body.worldVx, body.worldVs, 0, tv.speed, hit.nx, hit.ns),
-      );
+      const tvVx = tv.vx ?? 0;
+      const tvVs = tv.vs ?? tv.speed;
+      const closing = Math.max(0, closingSpeed(body.worldVx, body.worldVs, tvVx, tvVs, hit.nx, hit.ns));
       const ratio = clamp(closing / d.closingSpeedForMax, 0, 1);
       const damage = d.trafficMin + (d.trafficMax - d.trafficMin) * ratio;
       const loss =
         this.rng.range(d.trafficSpeedLossMin, d.trafficSpeedLossMax) * (0.6 + 0.4 * ratio);
-      const newSpeed = Math.min(body.speed, tv.speed) * (1 - loss);
+      const newSpeed = Math.max(0, Math.min(body.speed, tv.speed)) * (1 - loss);
       const factor = body.speed > 1e-6 ? clamp(newSpeed / body.speed, 0, 1) : 1;
       // A rear-end hit also nudges the player sideways, away from the vehicle ahead.
       let pushX = 0;
-      if (Math.abs(hit.nx) < Math.abs(hit.ns)) {
+      let pushS = 0;
+      if (bounds) {
+        pushX = hit.nx * 0.2;
+        pushS = hit.ns * 0.2;
+      } else if (Math.abs(hit.nx) < Math.abs(hit.ns)) {
         const side = body.x === tv.x ? (this.rng.chance(0.5) ? 1 : -1) : Math.sign(body.x - tv.x);
         pushX = side * 0.2;
       }
-      const damaged = player.applyHit(damage, pushX, factor);
+      const damaged = player.applyHit(damage, pushX, factor, bounds, pushS);
       const strength = clamp(0.35 + 0.65 * ratio, 0, 1);
       const z = -(tv.s - body.s);
       this.bus.emit('playerHit', {
@@ -206,7 +222,8 @@ export class CollisionSystem {
         }
         continue;
       }
-      this.setOther(pv.x, pv.s, pv.halfW, pv.halfL);
+      const pvYaw = pv.yaw ?? 0;
+      this.setOther(pv.x, pv.s, pv.halfW, pv.halfL, pvYaw);
       let hit = satOverlap(this.playerCollider, this.otherCollider, this.hit);
       const pvPrevX = pv.prevX ?? pv.x;
       const pvPrevS = pv.prevS ?? pv.s;
@@ -224,7 +241,7 @@ export class CollisionSystem {
           this.midPolice.s = (pvPrevS + pv.s) / 2;
           this.midPolice.halfW = pv.halfW;
           this.midPolice.halfL = pv.halfL;
-          this.midPolice.yaw = 0;
+          this.midPolice.yaw = pvYaw;
           hit = satOverlap(this.midPlayer, this.midPolice, this.hit);
         }
       }
@@ -237,10 +254,9 @@ export class CollisionSystem {
       const nx = hit.nx;
       const ns = hit.ns;
       const depth = hit.depth;
-      const closing = Math.max(
-        0,
-        closingSpeed(body.worldVx, body.worldVs, 0, pv.speed, nx, ns),
-      );
+      const pvVx = pv.vx ?? 0;
+      const pvVs = pv.vs ?? pv.speed;
+      const closing = Math.max(0, closingSpeed(body.worldVx, body.worldVs, pvVx, pvVs, nx, ns));
       const ratio = clamp(closing / d.closingSpeedForMax, 0, 1);
 
       // 1. Positional separation every overlapping step, split by mass so neither car
@@ -251,8 +267,15 @@ export class CollisionSystem {
       if (amount > 0) {
         const playerMove = amount * playerShare;
         const policeMove = amount * policeShare;
-        body.x = clamp(body.x + nx * playerMove, -limit, limit);
-        body.s += ns * playerMove;
+        const bounds = this.playerBounds;
+        if (bounds) {
+          body.x += nx * playerMove;
+          body.s += ns * playerMove;
+          clampBodyToBounds(body, bounds);
+        } else {
+          body.x = clamp(body.x + nx * playerMove, -limit, limit);
+          body.s += ns * playerMove;
+        }
         this.police.push(pv.index, -nx * policeMove, -ns * policeMove);
         this.playerCollider.x = body.x;
         this.playerCollider.s = body.s;
@@ -268,8 +291,8 @@ export class CollisionSystem {
         const policeScaleRaw = j / coll.policeMass;
         const policeClamp = Math.min(1, coll.maxPoliceImpulse / policeScaleRaw);
 
-        const rvx = body.worldVx;
-        const rvs = body.worldVs - pv.speed;
+        const rvx = body.worldVx - pvVx;
+        const rvs = body.worldVs - pvVs;
         // Tangential axis in the (x, s) plane.
         const tx = -ns;
         const ts = nx;
@@ -334,7 +357,7 @@ export class CollisionSystem {
         this.police.forceRecover(pv.index);
 
         const damage = this.rng.range(d.policeRamMin, d.policeRamMax);
-        const damaged = player.applyHit(damage, 0, 1);
+        const damaged = player.applyHit(damage, 0, 1, this.playerBounds);
         const strength = Math.max(0.85, clamp(0.3 + 0.7 * ratio, 0, 1));
         this.bus.emit('playerHit', { kind: 'nitroRam', strength, x: pv.x, z, damaged, damage });
         this.bus.emit('collisionSparks', {
@@ -343,13 +366,13 @@ export class CollisionSystem {
           count: Math.max(12, sparks),
           strength,
         });
-        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength);
+        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength, pvYaw);
       } else {
         this.police.damage(pv.index, this.rng.range(d.policeContactHealthMin, d.policeContactHealthMax));
         this.police.forceRecover(pv.index);
 
         const damage = this.rng.range(d.policeContactMin, d.policeContactMax);
-        const damaged = player.applyHit(damage, 0, 1);
+        const damaged = player.applyHit(damage, 0, 1, this.playerBounds);
         const strength = clamp(0.25 + 0.75 * ratio, 0, 1);
         this.bus.emit('playerHit', { kind: 'police', strength, x: pv.x, z, damaged, damage });
         this.bus.emit('collisionSparks', {
@@ -358,7 +381,7 @@ export class CollisionSystem {
           count: sparks,
           strength,
         });
-        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength);
+        this.emitContactDents(nx, ns, pv.halfW, pv.halfL, pv.index, strength, pvYaw);
       }
     }
   }
@@ -371,6 +394,7 @@ export class CollisionSystem {
     policeHalfL: number,
     policeIndex: number,
     strength: number,
+    policeYaw = 0,
   ): void {
     const body = this.playerCollider;
     const playerYaw = body.yaw;
@@ -397,7 +421,7 @@ export class CollisionSystem {
       dentImpactFromOutward(
         nx,
         ns,
-        0,
+        -policeYaw,
         policeHalfW,
         policeHalfL,
         BALANCE.dent.policeContactY,
@@ -436,9 +460,11 @@ export class CollisionSystem {
           this.policeTrafficFlags[key] = 0;
           continue;
         }
-        this.setOther(tv.x, tv.s, tv.halfW, tv.halfL);
+        const tvYaw = tv.yaw ?? 0;
+        const pvYaw = pv.yaw ?? 0;
+        this.setOther(tv.x, tv.s, tv.halfW, tv.halfL, tvYaw);
         const hit = satOverlap(
-          this.colliderFor(pv.x, pv.s, pv.halfW, pv.halfL),
+          this.colliderFor(pv.x, pv.s, pv.halfW, pv.halfL, pvYaw),
           this.otherCollider,
           this.hit,
         );
@@ -471,7 +497,7 @@ export class CollisionSystem {
           dentImpactFromOutward(
             -hit.nx,
             -hit.ns,
-            0,
+            -pvYaw,
             pv.halfW,
             pv.halfL,
             BALANCE.dent.policeContactY,
@@ -488,9 +514,9 @@ export class CollisionSystem {
       const a = views[i];
       const b = views[j];
       if (!a || !b || !a.active || !b.active) continue;
-      this.setOther(b.x, b.s, b.halfW, b.halfL);
+      this.setOther(b.x, b.s, b.halfW, b.halfL, b.yaw ?? 0);
       const hit = satOverlap(
-        this.colliderFor(a.x, a.s, a.halfW, a.halfL),
+        this.colliderFor(a.x, a.s, a.halfW, a.halfL, a.yaw ?? 0),
         this.otherCollider,
         this.hit,
       );
@@ -502,20 +528,34 @@ export class CollisionSystem {
     }
   }
 
-  private setOther(x: number, s: number, halfW: number, halfL: number): void {
+  private setOther(x: number, s: number, halfW: number, halfL: number, yaw = 0): void {
     this.otherCollider.x = x;
     this.otherCollider.s = s;
     this.otherCollider.halfW = halfW;
     this.otherCollider.halfL = halfL;
-    this.otherCollider.yaw = 0;
+    this.otherCollider.yaw = yaw;
   }
 
-  private colliderFor(x: number, s: number, halfW: number, halfL: number): Collider {
+  private colliderFor(x: number, s: number, halfW: number, halfL: number, yaw = 0): Collider {
     // Police-side collisions only need one temporary collider; SAT does not keep references.
     this.policeColliderScratch.x = x;
     this.policeColliderScratch.s = s;
     this.policeColliderScratch.halfW = halfW;
     this.policeColliderScratch.halfL = halfL;
+    this.policeColliderScratch.yaw = yaw;
     return this.policeColliderScratch;
+  }
+}
+
+function clampBodyToBounds(body: VehicleBody, bounds: BodyBounds): void {
+  const lateral = (body.x - bounds.x) * bounds.nx + (body.s - bounds.s) * bounds.ns;
+  if (lateral > bounds.max) {
+    const excess = lateral - bounds.max;
+    body.x -= bounds.nx * excess;
+    body.s -= bounds.ns * excess;
+  } else if (lateral < bounds.min) {
+    const excess = lateral - bounds.min;
+    body.x -= bounds.nx * excess;
+    body.s -= bounds.ns * excess;
   }
 }

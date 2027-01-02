@@ -235,6 +235,65 @@ sparks, day/night, road, UI, camera, graphics profiles and the GLB pipeline are 
   browser testing, not human playtesting; phone/touch, Firefox/Edge/Safari, Low/High profiles
   and subjective feel were not re-checked in this phase.
 
+## Phase 3 — Connected Open World: Sikar, Rajasthan
+
+Phase 3 replaces the endless highway loop with a connected, Sikar-inspired open world while
+keeping the existing driving physics, GLBs, damage and dents, day/night, camera, audio, UI,
+profiles, save data and environment map. See [docs/MAP_DESIGN.md](docs/MAP_DESIGN.md) for
+the full map description, sources, uncertainties and attribution.
+
+- **Road graph:** 131 nodes and 181 spline edges (straight or quadratic Bézier with world
+  control points, widths, lanes, design speeds, sidewalk widths, layers, conditions) in
+  `src/game/world/sikarMap.ts` and `src/game/world/roadGraph.ts`. Layer-aware nearest-road
+  search and Dijkstra routing. Road classes: market, street, arterial, highway, country,
+  mountain, dirt, service and ramp.
+- **Regions (all open from the start, no locks):** Old Sikar City, Station Road, Piprali
+  Road, Nawalgarh Road, Fatehpur Road, Jaipur Road (NH-52), Harsh Parvat, Jeen Mata,
+  Villages, Industrial Area, and outer Rajasthan countryside. Regions connect by several
+  routes; the player spawns on a safe stretch of Jaipur Road facing the city.
+- **Landmarks:** Ghanta Ghar at Subhash Chowk, Sikar Railway Station, Milan Restaurant and
+  District Court on Station Road, Jawaharji Pandya, GCI, Matrix, Sanjay Restaurant and
+  ALLEN on Piprali Road, Harshnath Temple on Harsh Parvat and the Jeen Mata temple
+  complex. Nine wind turbines stand on the Harsh ridges with spinning rotors. All geometry
+  and signs are original procedural work; real names and relative positions only were
+  taken from public map data (© OpenStreetMap contributors, ODbL) and public listings.
+- **Two separate flyovers:** the Piprali Road Flyover and the Fatehpur Road Flyover, each
+  with an elevated deck at 6.5 m, two ramps and a connected ground road with its own
+  junctions beneath it. Decks have no junction with the ground road; ramps join at each end.
+- **Construction and broken roads:** four construction sections narrow the drivable bound
+  on one side with barricades and cones (Piprali north road, Nawalgarh drain work, east
+  village repair, NH-52 widening); four broken stretches stay drivable with patchy, rough
+  visuals. `VehicleBody.driveStep` accepts an optional `BodyBounds`, so the car bounces off
+  the construction barricades.
+- **Indian traffic and graph police:** traffic (sedan, van, truck, auto rickshaw,
+  motorcycle; 12 pooled slots) walks road edges in the left-hand lane and chooses onward
+  edges at junctions. Police follow Dijkstra routes on the graph with pure-pursuit
+  steering, layer awareness, traffic avoidance and the existing state machine, damage,
+  dent and takedown behaviour.
+- **World streaming:** `WorldManager` splits the map into 400 m chunks (visible
+  `fogFar + 110 m`, load `fogFar + 200 m`, unload `fogFar + 420 m`; max 2 chunk builds per
+  update, 8 on reset; density Low 0.5 / Medium 0.85 / High 1). The existing player-anchored
+  render group moves with the player; hills and flyover decks render at correct height.
+- **Tests:** `roadGraph.test.ts` (20 tests) and `worldSystems.test.ts` (9 tests) cover
+  graph integrity, routing, chunks, traffic and police on the graph, guided driving across
+  junctions and ramps, construction bounds and the normal clamp. `npm test`: 20 files, 170
+  tests pass; `npm run lint` and `npm run build` pass.
+- **Measured (production build, headless Chrome 1280 × 720, AMD Radeon integrated GPU via
+  ANGLE D3D11, 6 s window at the spawn highway):** Low 60.0 FPS (p99 17.3 ms, worst
+  18.3 ms, 68 draw calls, 263k triangles); Medium 60.0 FPS (p99 17.3 ms, worst 18.0 ms,
+  99 draw calls, 536k triangles, heap 98 MB); High 60.0 FPS (p99 17.2 ms, worst 17.5 ms,
+  83 draw calls, 482k triangles). Medium simulation: physics 0.12 ms, traffic 0.07 ms,
+  police 0.18 ms, render 2.10 ms; 0 frames over 33.4 ms. Values vary slightly by run.
+- **Browser verification:** scripted checks A–N on the production build on hardware WebGL:
+  14/14 passed, 0 console errors or warnings. Checks cover menu and spawn, keyboard
+  driving, traffic types, police pursuit, Old City (Ghanta Ghar, market), Station Road
+  (station, Milan, court), Piprali Road (coaching landmarks, flyover ramp/deck and ground
+  road below), Fatehpur Road (second flyover and ground road), Harsh Parvat (mountain
+  road, Harshnath, 9 spinning rotors), Jeen Mata, construction and broken roads (driving
+  W+D stayed inside the narrowed bound), frame times on Low/Medium/High, and the console.
+  Screenshots are in `docs/screenshots/phase3/`. This is automated browser testing; no
+  human playtest, touch check or other-browser check was done.
+
 ## Setup
 
 Requirements: Node.js 22 LTS and npm. Developed on Node 22.17.1.
@@ -353,6 +412,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | [docs/ASSET_LICENSES.md](docs/ASSET_LICENSES.md) | Third-party asset sources, licences, attribution, modifications and rejected candidates |
 | [docs/PHASE1_VISUAL_FOUNDATION.md](docs/PHASE1_VISUAL_FOUNDATION.md) | Phase 1 visual work: player GLB, environment, lighting, camera, measurements, screenshots, limits |
 | [docs/PHASE2_DRIVING_PHYSICS.md](docs/PHASE2_DRIVING_PHYSICS.md) | Phase 2 arcade physics, handling config, visuals, tests, browser checks, measurements, limits |
+| [docs/MAP_DESIGN.md](docs/MAP_DESIGN.md) | Phase 3 Sikar open world: road graph, regions A–J, landmarks, flyovers, construction/broken roads, traffic and police navigation, sources, attribution, uncertainties, verification, screenshots |
 | [docs/PORTAL_PACKAGE.md](docs/PORTAL_PACKAGE.md) | Portal description, controls and credits text |
 | [AGENTS.md](AGENTS.md) | Rules for coding agents: architecture, hardware limits, dependency policy, testing and honest reporting |
 
@@ -411,6 +471,7 @@ docs/               Design, architecture, visual, performance and roadmap docume
 | 7 | Game systems and interface | Complete |
 | 8 | Mobile and performance optimization | Complete |
 | 9 | Hosting and portal preparation | Complete (live on GitHub Pages) |
+| 3 (post-V1) | Connected open world: Sikar, Rajasthan | Complete (awaiting approval) |
 
 ## Open questions
 

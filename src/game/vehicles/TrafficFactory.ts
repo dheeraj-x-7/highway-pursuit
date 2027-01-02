@@ -10,7 +10,7 @@ import {
   mergeParts,
 } from './vehicleGeometry';
 
-export type TrafficType = 'sedan' | 'van' | 'truck';
+export type TrafficType = 'sedan' | 'van' | 'truck' | 'auto' | 'bike';
 
 export interface TrafficVisualKit {
   geometry: Record<TrafficType, TrafficGeometrySet>;
@@ -177,12 +177,81 @@ function createTruckGeometry(): TrafficGeometrySet {
   return { paint, detail: mergeParts(detailParts), lights };
 }
 
+function createAutoGeometry(): TrafficGeometrySet {
+  const t = BALANCE.traffic.types.auto;
+  const halfW = t.width / 2;
+  const halfL = t.length / 2;
+  const paint = extrudeProfile(
+    [
+      [halfL, 0.28],
+      [halfL, 1.02],
+      [halfL - 0.14, 1.7],
+      [0.25, 1.78],
+      [-halfL + 0.28, 1.74],
+      [-halfL, 1.08],
+      [-halfL, 0.28],
+    ],
+    t.width,
+  );
+  const detailParts: THREE.BufferGeometry[] = [
+    boxPart(t.width - 0.2, 0.02, 0.06, 0, 1.22, -halfL + 0.17, VISUAL.glass, -0.2),
+    boxPart(t.width - 0.22, 0.5, 0.04, 0, 1.22, halfL + 0.005, VISUAL.glass),
+    boxPart(t.width + 0.16, 0.08, 2.2, 0, 1.8, 0.05, '#1B1D21'),
+    boxPart(0.04, 0.74, 0.04, halfW + 0.005, 0.9, -halfL + 0.5, '#1B1D21'),
+    boxPart(0.04, 0.74, 0.04, -halfW - 0.005, 0.9, -halfL + 0.5, '#1B1D21'),
+    boxPart(t.width - 0.1, 0.14, 0.08, 0, 0.38, halfL + 0.01, TRIM),
+    boxPart(0.14, 0.07, 0.09, halfW + 0.06, 1.16, -halfL + 0.5, TRIM),
+    boxPart(0.14, 0.07, 0.09, -halfW - 0.06, 1.16, -halfL + 0.5, TRIM),
+  ];
+  wheel(detailParts, 0, -halfL + 0.52, 0.26, 0.14);
+  for (const side of [-1, 1]) wheel(detailParts, side * (halfW - 0.1), halfL - 0.62, 0.29, 0.16);
+  const lights = mergeParts([
+    boxPart(0.24, 0.14, 0.05, 0.4, 0.82, halfL + 0.02, TAIL),
+    boxPart(0.24, 0.14, 0.05, -0.4, 0.82, halfL + 0.02, TAIL),
+    boxPart(0.22, 0.14, 0.05, 0, 0.78, -halfL - 0.02, VISUAL.headlight),
+  ]);
+  return { paint, detail: mergeParts(detailParts), lights };
+}
+
+function createBikeGeometry(): TrafficGeometrySet {
+  const t = BALANCE.traffic.types.bike;
+  const halfL = t.length / 2;
+  const paint = extrudeProfile(
+    [
+      [halfL - 0.2, 0.42],
+      [halfL - 0.3, 0.88],
+      [0.2, 1.0],
+      [-0.25, 1.08],
+      [-halfL + 0.35, 0.98],
+      [-halfL + 0.25, 0.42],
+    ],
+    t.width * 0.62,
+  );
+  const detailParts: THREE.BufferGeometry[] = [
+    boxPart(t.width * 0.72, 0.14, 0.85, 0, 0.94, 0.12, '#1B1D21'),
+    boxPart(0.05, 0.52, 0.05, 0, 0.86, -halfL + 0.34, '#9AA1A8', -0.28),
+    boxPart(0.74, 0.05, 0.05, 0, 1.18, -halfL + 0.28, '#2A2D31'),
+    boxPart(0.1, 0.16, 0.16, 0.3, 1.2, -halfL + 0.24, '#2A2D31'),
+    boxPart(0.1, 0.16, 0.16, -0.3, 1.2, -halfL + 0.24, '#2A2D31'),
+    boxPart(0.36, 0.1, 0.05, 0, 0.78, halfL - 0.18, TRIM),
+  ];
+  wheel(detailParts, 0, -halfL + 0.34, 0.31, 0.1);
+  wheel(detailParts, 0, halfL - 0.32, 0.31, 0.12);
+  const lights = mergeParts([
+    boxPart(0.16, 0.1, 0.05, 0, 0.86, halfL - 0.16, TAIL),
+    boxPart(0.16, 0.12, 0.05, 0, 0.96, -halfL + 0.25, VISUAL.headlight),
+  ]);
+  return { paint, detail: mergeParts(detailParts), lights };
+}
+
 /** Shared geometry and materials for all traffic placeholder vehicles. */
 export function createTrafficVisualKit(): TrafficVisualKit {
   const geometry: Record<TrafficType, TrafficGeometrySet> = {
     sedan: createSedanGeometry(),
     van: createVanGeometry(),
     truck: createTruckGeometry(),
+    auto: createAutoGeometry(),
+    bike: createBikeGeometry(),
   };
   const detailMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -204,6 +273,12 @@ export function createTrafficVisualKit(): TrafficVisualKit {
       geometry.truck.paint.dispose();
       geometry.truck.detail.dispose();
       geometry.truck.lights.dispose();
+      geometry.auto.paint.dispose();
+      geometry.auto.detail.dispose();
+      geometry.auto.lights.dispose();
+      geometry.bike.paint.dispose();
+      geometry.bike.detail.dispose();
+      geometry.bike.lights.dispose();
       detailMaterial.dispose();
       lightMaterial.dispose();
     },

@@ -192,6 +192,8 @@ export const BALANCE = {
       sedan: { weight: 0.55, width: 1.85, length: 4.6, minSpeedKmh: 65, maxSpeedKmh: 110 },
       van: { weight: 0.25, width: 2.0, length: 5.2, minSpeedKmh: 65, maxSpeedKmh: 100 },
       truck: { weight: 0.2, width: 2.4, length: 8.5, minSpeedKmh: 65, maxSpeedKmh: 85 },
+      auto: { weight: 0.15, width: 1.4, length: 2.75, minSpeedKmh: 35, maxSpeedKmh: 60 },
+      bike: { weight: 0.12, width: 0.8, length: 2.05, minSpeedKmh: 40, maxSpeedKmh: 80 },
     },
   },
   police: {

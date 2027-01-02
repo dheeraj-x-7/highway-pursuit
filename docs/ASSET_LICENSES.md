@@ -1,6 +1,6 @@
 # Highway Pursuit — Asset Licences and Sources
 
-Last updated: 2026-12-31 (Phase 1.1 — Visual Correction)
+Last updated: 2027-01-02 (Phase 3 — Connected Open World map references)
 
 This file records the source, author, licence, allowed use, modifications and restrictions
 for every third-party asset shipped in the game. If an asset is not listed as third-party
@@ -153,6 +153,11 @@ this project:
   `src/game/world/sceneryTextures.ts` and `src/game/vehicles/vehicleTextures.ts`
 - Mountain ranges: `src/game/world/mountains.ts`
 - Sky dome shader, light-pool and environment map: `src/game/render/`
+- Phase 3 open-world geometry, terrain, roads, flyovers, buildings, landmarks, barricades,
+  turbines, signs and canvas textures: `src/game/world/sikarWorldStatic.ts`,
+  `sikarWorldChunks.ts`, `sikarWorldPlacements.ts`, `sikarWorldGeometry.ts`,
+  `sikarWorldMaterials.ts`, `sikarWorldTextures.ts`, `sikarTerrain.ts`, `sikarMap.ts`
+- Auto rickshaw and motorcycle traffic geometry: `src/game/vehicles/TrafficFactory.ts`
 - Fonts: Chakra Petch and Inter, SIL Open Font License 1.1 (`public/fonts/OFL-*.txt`)
 - Audio: synthesized in the browser with the Web Audio API (no audio files)
 
@@ -165,3 +170,29 @@ No real vehicle brands, manufacturer logos, police department names or badges ar
 - `README.md` and the Phase 1 / Phase 1.1 notes
 - The `copyright` field inside `public/assets/models/police_interceptor.glb` and the source
   comments in `src/game/assets/AssetManifest.ts` and `scripts/optimize-police-model.mjs`
+
+## 6. Phase 3 map references (no third-party map assets shipped)
+
+The Sikar-inspired open world uses **facts only** from public sources: place names and
+relative positions. No map tiles, map images, vector extracts, photographs, building
+models, business logos or other third-party artwork are included in the repository or
+the built game. All map geometry, roads, buildings, terrain, textures and sign lettering
+are original work generated in code (see Section 4).
+
+| Reference | Use in the project | Licence / terms noted |
+| --- | --- | --- |
+| OpenStreetMap (https://www.openstreetmap.org/copyright) | Compared relative positions and directions of Sikar districts, roads, Harsh Parvat and Jeen Mata. No OSM data or tiles are shipped or derived into the map files. | Data © OpenStreetMap contributors, ODbL 1.0 (https://opendatacommons.org/licenses/odbl/). Attribution given for reference only. |
+| Public listings and contact pages (Sikar Junction station, Milan Restaurant, District Court, Sanjay Restaurant, Jawaharji Pandya, Matrix Academy, GCI, ALLEN, Harshnath Temple, Jeen Mata) | Factual names, relative locations and plain-text sign labels. | Publicly stated facts; no listing text, logo, photograph or artwork copied. |
+
+Names shown on signs (GHANTA GHAR, SIKAR RAILWAY STATION, MILAN RESTAURANT, DISTRICT
+COURT, SIKAR BUS STAND, JAWAHAR JI PANDYA, GCI, MATRIX, SANJAY RESTAURANT, ALLEN,
+HARSHNATH TEMPLE, JEEN MATA TEMPLE, SUBHASH CHOWK, PIPRALI ROAD FLYOVER, FATEHPUR ROAD
+FLYOVER, RIICO STORAGE, plus generic shop names such as CHAI & SNACKS, KIRANA STORE and
+GIRLS HOSTEL) are used only to identify places descriptively. No endorsement by any named
+institution, business, or OpenStreetMap is implied. ALLEN, GCI and Matrix are plain text
+on generic buildings with no official logo or copied brand artwork. "RIICO STORAGE" is a
+generic label chosen for the warehouse yard and does not represent a specific company.
+
+The flyovers, wind farm, industrial area, village loops and exact street geometry are
+designed for gameplay, not copied from any source. Sources, compression and uncertainties
+are documented in [MAP_DESIGN.md](MAP_DESIGN.md).

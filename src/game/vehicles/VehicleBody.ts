@@ -4,6 +4,19 @@ import { clamp, moveTowards, wrapAngle } from '../core/math';
 
 export type EdgeSide = -1 | 0 | 1;
 
+/**
+ * Road-bound frame in world coordinates: a point on the nearest road centerline,
+ * the unit right normal and the allowed lateral range in meters relative to that point.
+ */
+export interface BodyBounds {
+  x: number;
+  s: number;
+  nx: number;
+  ns: number;
+  min: number;
+  max: number;
+}
+
 function finite(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
@@ -47,14 +60,14 @@ export class VehicleBody {
     this.halfLength = length / 2;
   }
 
-  reset(x: number, s: number, speed = 0): void {
+  reset(x: number, s: number, speed = 0, heading = 0): void {
     this.x = x;
     this.s = s;
     this.speed = speed;
     this.lateralVelocity = 0;
-    this.heading = 0;
+    this.heading = wrapAngle(finite(heading, 0));
     this.angularVelocity = 0;
-    this.prevHeading = 0;
+    this.prevHeading = this.heading;
     this.steerAmount = 0;
     this.steeringAngle = 0;
     this.longitudinalAccel = 0;
@@ -144,11 +157,17 @@ export class VehicleBody {
   }
 
   /** Adds an inward sideways velocity after a hard barrier hit, keeping forward motion. */
-  applyBarrierBounce(side: -1 | 1, bounceSpeed: number): void {
+  applyBarrierBounce(side: -1 | 1, bounceSpeed: number, nx = 1, ns = 0): void {
     let vx = this.worldVx;
-    const vs = this.worldVs;
-    if (vx * side > 0) vx = 0;
-    vx -= side * Math.max(0, finite(bounceSpeed, 0));
+    let vs = this.worldVs;
+    const outward = vx * nx + vs * ns;
+    if (outward * side > 0) {
+      vx -= outward * nx;
+      vs -= outward * ns;
+    }
+    const bounce = side * Math.max(0, finite(bounceSpeed, 0));
+    vx -= bounce * nx;
+    vs -= bounce * ns;
     this.setWorldVelocity(vx, vs);
   }
 
@@ -174,6 +193,7 @@ export class VehicleBody {
     nitroActive: boolean,
     accelFactor = 1,
     topSpeedFactor = 1,
+    bounds: BodyBounds | null = null,
   ): EdgeSide {
     this.sanitize();
     this.capturePrevious();
@@ -302,7 +322,26 @@ export class VehicleBody {
 
     const limit = BALANCE.road.lateralLimit;
     let edge: EdgeSide = 0;
-    if (this.x > limit) {
+    let nx = 1;
+    let ns = 0;
+    if (bounds) {
+      // Open world: clamp against the lateral range of the nearest road edge.
+      nx = bounds.nx;
+      ns = bounds.ns;
+      const lateral = (this.x - bounds.x) * nx + (this.s - bounds.s) * ns;
+      let excess = 0;
+      if (lateral > bounds.max) {
+        excess = lateral - bounds.max;
+        edge = 1;
+      } else if (lateral < bounds.min) {
+        excess = lateral - bounds.min;
+        edge = -1;
+      }
+      if (edge !== 0) {
+        this.x -= nx * excess;
+        this.s -= ns * excess;
+      }
+    } else if (this.x > limit) {
       this.x = limit;
       edge = 1;
     } else if (this.x < -limit) {
@@ -310,10 +349,16 @@ export class VehicleBody {
       edge = -1;
     }
     if (edge !== 0) {
-      // Cancel outward velocity, apply a small inward bounce and scrub speed.
+      // Cancel outward velocity along the road normal, apply a small inward bounce
+      // and scrub speed.
       let wvx = this.worldVx;
       let wvs = this.worldVs;
-      if (wvx * edge > 0) wvx = -edge * h.edgeBounce;
+      const outward = wvx * nx + wvs * ns;
+      if (outward * edge > 0) {
+        const inward = -edge * h.edgeBounce;
+        wvx += (inward - outward) * nx;
+        wvs += (inward - outward) * ns;
+      }
       const scrub = Math.max(0, 1 - h.edgeScrubRate * step);
       wvx *= scrub;
       wvs *= scrub;

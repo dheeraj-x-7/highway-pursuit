@@ -1,7 +1,7 @@
 # Highway Pursuit — Game Design Document
 
-Status: Design baseline for V1; driving model updated in Phase 2
-Last updated: 2026-12-31
+Status: Design baseline for V1; driving model updated in Phase 2; open-world map added in Phase 3
+Last updated: 2027-01-02
 
 This document describes what Highway Pursuit is, how V1 plays, and which rules drive the game.
 It agrees with `TECHNICAL_ARCHITECTURE.md`, `VISUAL_DESIGN.md`, `PERFORMANCE_PLAN.md` and
@@ -592,3 +592,46 @@ Audio uses the Web Audio API directly. Full architecture is in `TECHNICAL_ARCHIT
    before Phase 9 portal submission.
 6. **Target portals** — itch.io, CrazyGames, Poki and similar portals have different SDK and
    packaging rules. Decide in Phase 9; V1 stays SDK-free.
+
+---
+
+## 17. Phase 3 — Connected Open World (Sikar, Rajasthan)
+
+Phase 3 turns the single endless highway into a connected, Sikar-inspired open world. The
+run rules, player physics, damage, nitro, score, police state machine, day/night, camera,
+audio, UI and graphics profiles are unchanged; the track is now a road graph.
+
+- **One connected map, all regions open.** Old Sikar City, Station Road, Piprali Road,
+  Nawalgarh Road, Fatehpur Road, Jaipur Road (NH-52), Harsh Parvat, Jeen Mata, the villages,
+  the industrial area and the outer countryside are drivable from the start. There are no
+  region locks. Each region connects to its neighbours by at least two routes (city
+  corridors plus outer loops). The run starts on a safe straight stretch of Jaipur Road
+  facing the city.
+- **Road graph.** 131 nodes and 181 edges with road classes (market, street, arterial,
+  highway, country, mountain, dirt, service, ramp), widths, lanes, design speeds, elevation
+  layers and conditions. City roads carry two-way traffic; Jaipur Road is a divided highway.
+- **Two separate flyovers.** The Piprali Road Flyover and the Fatehpur Road Flyover each
+  have a 6.5 m deck with ramps and parapets, and cross a connected ground road with its own
+  junctions below (no junction between deck and ground road; ramps connect at each end).
+- **Landmarks.** Ghanta Ghar at Subhash Chowk, Sikar Railway Station, Milan Restaurant and
+  District Court on Station Road, Jawaharji Pandya, GCI, Matrix, Sanjay Restaurant and
+  ALLEN on Piprali Road, Harshnath Temple on Harsh Parvat and the Jeen Mata temple complex,
+  plus nine wind turbines on the Harsh ridges. Names and relative positions follow public
+  map data (© OpenStreetMap contributors, ODbL) and public listings; distances are
+  compressed and all geometry and signs are original. Details, attribution and the
+  uncertainty table are in [MAP_DESIGN.md](MAP_DESIGN.md).
+- **Construction and broken roads.** Four construction sections close one lane side with
+  barricades and cones and narrow the drivable bound; four broken stretches stay drivable
+  with rough visuals. The car bounces off barricades instead of passing through them.
+- **Traffic.** Neutral traffic now drives on the road graph in the left-hand lane (Indian
+  left-hand traffic) and includes auto rickshaws and motorcycles with sedans, vans and
+  trucks (12 pooled slots). Traffic avoids dirt tracks, mountain roads and U-turns.
+- **Police.** Interceptors spawn behind the player on the nearest road edge and follow
+  routes on the graph (Dijkstra + pure-pursuit steering), respecting flyover layers,
+  avoiding traffic and keeping the existing chase states, damage, dent and takedown rules.
+- **Streaming.** Scenery is built in 400 m chunks around the player for Low, Medium and
+  High profiles. The road graph is always present, so all routes stay open. The debug
+  world readout shows the current region, edge, elevation and lateral position.
+- **Verified limits.** Everything was tested by automated unit and browser checks on the
+  development machine, not by a human playtest; see `MAP_DESIGN.md` §8 for results and
+  measurements.
